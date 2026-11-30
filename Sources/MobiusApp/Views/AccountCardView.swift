@@ -259,15 +259,11 @@ struct AccountCardView: View {
                 gaugeRow(label: loc("주간"), percent: pct, resetsAt: u.sevenDayResetsAt)
             }
             // 모델 스코프 주간 한도 (예: Fable) — API가 줄 때만. 제공 종료 시 자동 소멸.
+            // Antigravity 의 한도가 가득 찬 줄(사용 전이거나 리셋 직후)은 resetsAt 이 nil 이라
+            // 0% 게이지만 보이고 리셋 시각은 생략된다(설계 4.3).
             ForEach(u.scopedLimits ?? [], id: \.label) { s in
-                if profile.provider == .antigravity, s.resetsAt == nil {
-                    // Antigravity "아직 사용 안 함" 줄(설계 4.3) — 이때 resetTime 은 요청 시각 +
-                    // 창 길이라 의미가 없어 보이지 않는다.
-                    noteRow(label: s.label, text: loc("아직 사용 안 함"))
-                } else {
-                    gaugeRow(label: s.label, percent: s.percent, resetsAt: s.resetsAt,
-                             unverified: s.unverified == true)
-                }
+                gaugeRow(label: s.label, percent: s.percent, resetsAt: s.resetsAt,
+                         unverified: s.unverified == true)
             }
             // 실패인지 단순 미갱신인지는 여기서 단정하지 않는다 — Codex는 "그동안 codex를 안
             // 썼다"는 뜻이기도 하다. 기준 시각만 정직하게 밝히고 판단은 사용자에게 맡긴다.
@@ -280,19 +276,6 @@ struct AccountCardView: View {
         }
         // 얼어붙은 값을 지금 값처럼 보여주지 않기 위한 시각적 강등.
         .opacity(stale == nil ? 1 : 0.5)
-    }
-
-    private func noteRow(label: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
-                .lineLimit(1).fixedSize()
-                .frame(width: 38, alignment: .leading)
-            Text(text)
-                .font(.system(size: 10)).foregroundStyle(.tertiary)
-                .lineLimit(1).fixedSize()
-            Spacer(minLength: 0)
-        }
     }
 
     private func gaugeRow(label: String, percent: Double, resetsAt: Date?,

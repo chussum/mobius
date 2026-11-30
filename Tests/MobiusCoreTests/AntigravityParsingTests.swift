@@ -79,7 +79,7 @@ final class AntigravityParsingTests: XCTestCase {
         let r = AgyFixtures.report([
             ("gemini-3-flash", 0.25, "2026-11-19T18:18:20Z"),
             ("gemini-2.5-pro", 0.25, "2026-11-19T18:18:20Z"),   // 같은 버킷
-            ("claude-sonnet-4-6", 1, "2026-11-26T13:18:20Z"),  // 사용 전 → "아직 사용 안 함"
+            ("claude-sonnet-4-6", 1, "2026-11-26T13:18:20Z"),  // 사용 전 또는 리셋 뒤 → 0% 줄
             ("claude-opus-4-6-thinking", 1, "2026-11-26T13:18:20Z"),
             ("gpt-oss-120b-medium", 1, "2026-11-26T13:18:20Z"), // 계열 없음, 사용 전 → 안 보임
         ])
@@ -87,7 +87,7 @@ final class AntigravityParsingTests: XCTestCase {
         XCTAssertEqual(lines.map(\.label), ["Gemini", "Claude"])
         XCTAssertEqual(lines[0].percent, 75, accuracy: 0.001)   // 사용한 비율
         XCTAssertNotNil(lines[0].resetsAt)
-        XCTAssertNil(lines[1].resetsAt)                         // 아직 사용 안 함
+        XCTAssertNil(lines[1].resetsAt)                         // 리셋 시각 생략
         XCTAssertEqual(lines[1].percent, 0)
     }
 

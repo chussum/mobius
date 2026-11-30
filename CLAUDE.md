@@ -289,7 +289,7 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
 - **사용량**: `POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels` 본문 `{}`, ephemeral
   세션 + **UA 필수**(`antigravity-cli/<ver>`, 없으면 403). 응답 `models{<id>:{displayName,quotaInfo{remainingFraction,
   resetTime}}}`. `tab_*` 는 resetTime 이 없어 제외. Gemini 계열 10개가 한 5시간 버킷을 공유. 게이지는 같은
-  (fraction, resetTime) 버킷을 Gemini/Claude 줄로(사용한 비율), 사용 전(1)은 "아직 사용 안 함", fraction 이 빠진
+  (fraction, resetTime) 버킷을 Gemini/Claude 줄로(사용한 비율), 가득 참(1)은 리셋 시각 없는 0% 줄(사용 전과 리셋 뒤를 구분할 수 없다), fraction 이 빠진
   모델은 "확인 안 됨"(소진이 이 모양일 수 있으나 **미관찰** — 판정 근거로 안 쓴다, 처음 보면 NSLog 한 줄).
 - **토큰 갱신은 메모리에서만**: `POST https://oauth2.googleapis.com/token`(form), client `1071006060591-tmhssin2…`,
   **refresh 토큰 회전 없음**(실측) → 저장본·라이브를 안 바꾼다. **client secret 은 저장소에 없다** — 설치된 agy

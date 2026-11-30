@@ -21,7 +21,8 @@ public struct AntigravityModelQuota: Equatable, Sendable {
     public var isExplicitlyExhausted: Bool { remainingFraction == 0 }
     /// 명시적으로 0 보다 크다 (판정에 쓰는 "여유")
     public var hasExplicitHeadroom: Bool { (remainingFraction ?? 0) > 0 }
-    /// 1 = 아직 사용 안 함 — 이때 resetTime 은 "요청 시각 + 창 길이"라 표시에 쓰지 않는다.
+    /// 1 = 한도가 가득 참 — 사용 전이거나 창이 리셋된 뒤다(응답으로는 둘을 구분할 수 없다).
+    /// 이때 resetTime 은 "요청 시각 + 창 길이"라 표시에 쓰지 않는다.
     public var isUnused: Bool { remainingFraction == 1 }
 
     /// 모델 ID 의 계열 라벨: gemini- → "Gemini", claude- → "Claude", 그 밖은 nil.
@@ -88,8 +89,8 @@ public struct AntigravityQuotaReport: Equatable, Sendable {
     /// - 라벨은 버킷 첫 모델 ID 의 계열(Gemini/Claude), 그 밖은 첫 모델의 표시명. 같은 라벨이 둘
     ///   이상이면 뒤에 번호를 붙인다(카드가 라벨을 줄 ID 로 쓴다).
     /// - 값 모름 모델은 `unverified` 줄로, 다 쓴 것처럼(percent 100) 보인다.
-    /// - 사용 전 모델(1)은 묶지 않고, 같은 계열의 버킷 줄이 없을 때만 "아직 사용 안 함" 줄 하나
-    ///   (`resetsAt == nil`)로 보인다. 계열이 없는 모델의 사용 전 줄은 보이지 않는다(Gemini/Claude
+    /// - 한도가 가득 찬 모델(1)은 묶지 않고, 같은 계열의 버킷 줄이 없을 때만 0% 줄 하나
+    ///   (`resetsAt == nil`, 리셋 시각 생략)로 보인다. 계열이 없는 모델의 사용 전 줄은 보이지 않는다(Gemini/Claude
     ///   두 줄 결정 — 설계 0절).
     /// - percent 는 **사용한 비율**(100 × (1 − remainingFraction)) — Claude·Codex 게이지와 같은 방향.
     public func gaugeLines() -> [ScopedUsageLimit] {

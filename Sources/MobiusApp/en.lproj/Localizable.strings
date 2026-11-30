@@ -250,6 +250,5 @@
 "계정 상태 확인 중" = "Checking account";
 "agy 키체인 쓰기의 결과를 확인하는 중이에요. 확인될 때까지 자동 전환을 멈춰요." = "Checking the result of an agy keychain write. Auto-switch is paused until confirmed.";
 "%@ 한도 · %@ 초기화" = "%@ limit · resets %@";
-"아직 사용 안 함" = "Not used yet";
 "확인 안 됨" = "Unverified";
 "Antigravity용 실험 기능은 아직 없어요." = "No experimental features for Antigravity yet.";
