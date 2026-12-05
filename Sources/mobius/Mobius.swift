@@ -62,7 +62,7 @@ func fmtReset(_ p: AccountProfile) -> String {
 
 /// `list --usage`가 쓸 라이브 스냅샷. **활성 계정이고 라이브 열쇠(이메일+조직)가 이 프로필과 일치할 때만**
 /// 읽는다(AppState.usageQueryBlob과 같은 규칙 — 어긋난 라이브 토큰으로 조회해 다른 계정의 값을 보여주지 않는다).
-/// 토큰이 정말 이 조직 것인지(`.storable`)는 `UsageQueryPlan.make`가 본다(실패 기록 24).
+/// 토큰이 정말 이 조직 것인지(`.storable`)는 `UsageQuerySource.choose`가 본다(실패 기록 24).
 /// ★ 값싼 열쇠 확인을 먼저 — readLiveSnapshot은 security CLI 서브프로세스다(실패 기록 3b).
 func usableLiveSnapshot(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) -> CredentialsSnapshot? {
     guard store.file.activeByProvider[.claude] == p.id,

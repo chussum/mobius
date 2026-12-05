@@ -56,4 +56,24 @@ final class UsageQueryPlanTests: XCTestCase {
         XCTAssertEqual(UsageQueryPlan.make(live: live, stored: nil, now: now), .skip(.noCredentials))
         XCTAssertEqual(UsageQueryPlan.make(live: nil, stored: nil, now: now), .skip(.noCredentials))
     }
+
+    // MARK: - UsageQuerySource.choose (앱의 usageQueryBlob이 쓴다 — 만료는 보지 않는다)
+
+    func testChooseIgnoresExpiryForStored() {
+        // 앱은 만료된 비활성 토큰을 refresh한 뒤 조회하므로 만료 저장본도 넘겨 줘야 한다.
+        let stored = snap(subscription: "max", account: Self.maxAccount, expiresAt: past)
+        XCTAssertEqual(UsageQuerySource.choose(live: nil, stored: stored), .stored(stored.keychainBlob))
+    }
+
+    func testChooseRejectsLiveTokenFromOtherOrganization() {
+        let live = snap(subscription: "team", account: Self.maxAccount, expiresAt: future, access: "LIVE")
+        let stored = snap(subscription: "max", account: Self.maxAccount, expiresAt: future)
+        XCTAssertEqual(UsageQuerySource.choose(live: live, stored: stored), .stored(stored.keychainBlob))
+    }
+
+    func testChooseRejectsMixedStored() {
+        let stored = snap(subscription: "team", account: Self.maxAccount, expiresAt: future)
+        XCTAssertEqual(UsageQuerySource.choose(live: nil, stored: stored), .skip(.mixedSnapshot))
+        XCTAssertNil(UsageQuerySource.choose(live: nil, stored: stored).blob)
+    }
 }

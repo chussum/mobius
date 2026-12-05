@@ -43,7 +43,8 @@ Sources/MobiusCore/       앱·CLI 공유 코어 (전부 의존성 주입 → �
                            모델 스코프 주간 한도(weekly_scoped)도 파싱 → ScopedUsageLimit
   UsageRateLimitBackoff.swift usage 엔드포인트 429의 계정별 대기 시각 (모든 조회 경로가 먼저 본다)
   UsageSummary.swift       CLI `list --usage` 표시 문자열 (5시간, 주간 사용률, 리셋 시각) +
-                           조회 계획 UsageQueryPlan (섞인 저장본·만료 저장 토큰은 요청 없이 건너뜀)
+                           조회 자격증명 선택 UsageQuerySource (앱·CLI 공용: 라이브는 .storable만,
+                           섞인 저장본은 건너뜀) + CLI 조회 계획 UsageQueryPlan (만료 저장 토큰도 건너뜀)
   PendingHitTrigger.swift  판정 못 한 창 소진 트리거와 그 갱신 규칙 (hit 신뢰 판정은 도착 순간 한 번)
   SyncEngine.swift         멀티 Mac 동기화 (클라우드 폴더 미러, ★ 아래 '동기화 원칙')
   UpdateChecker.swift      GitHub 릴리스 업데이트 확인 (하루 1회)

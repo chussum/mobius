@@ -52,22 +52,49 @@ public enum UsageQuerySkip: Equatable, Sendable {
     case expiredStoredToken
 }
 
-extension UsageQueryPlan {
+/// 조회에 쓸 자격증명의 출처. 앱(`AppState.usageQueryBlob`)과 CLI(`UsageQueryPlan.make`)가 같은 규칙을 쓴다.
+public enum UsageQuerySource: Equatable, Sendable {
+    case live(Data)
+    case stored(Data)
+    case skip(UsageQuerySkip)
+
     /// - Parameters:
     ///   - live: 활성 계정이고 라이브 열쇠(이메일+조직)가 이 프로필과 맞을 때만 호출자가 넘기는 라이브 스냅샷.
-    ///     넘겨도 `liveSnapshotVerdict == .storable`이 아니면 쓰지 않는다.
-    ///   - stored: 이 프로필의 저장 스냅샷.
-    /// 라이브는 claude가 직접 갱신하므로 만료를 보지 않는다(만료면 401로 드러나고 활성 계정 안내가 붙는다).
-    /// 저장 스냅샷은 활성 여부와 관계없이 섞임과 만료를 먼저 본다 — 활성 계정도 라이브를 못 쓰면 이 경로로 온다.
-    public static func make(live: CredentialsSnapshot?, stored: CredentialsSnapshot?, now: Date) -> UsageQueryPlan {
-        if let live, ClaudeConfigIO.liveSnapshotVerdict(live) == .storable {
-            return .fetch(live.keychainBlob)
-        }
+    ///     넘겨도 `liveSnapshotVerdict == .storable`이 아니면 쓰지 않는다 — 열쇠가 맞아도 Keychain 토큰은
+    ///     다른 조직 것일 수 있다(실패 기록 24).
+    ///   - stored: 이 프로필의 저장 스냅샷. 토큰과 신원이 다른 조직 종류를 가리키면 쓰지 않는다 — 그 토큰으로
+    ///     조회하면 다른 조직의 사용량이 이 계정에 기록된다. 활성 계정은 `FallbackAuthChecker`가 검사하지 않아
+    ///     needsReauth로 걸러지지 않으므로 여기서 막아야 한다.
+    /// 만료는 보지 않는다 — 앱은 만료된 비활성 토큰을 refresh한 뒤 조회하고, CLI는 `UsageQueryPlan.make`가 본다.
+    public static func choose(live: CredentialsSnapshot?, stored: CredentialsSnapshot?) -> UsageQuerySource {
+        if let live, ClaudeConfigIO.liveSnapshotVerdict(live) == .storable { return .live(live.keychainBlob) }
         guard let stored else { return .skip(.noCredentials) }
         if ClaudeConfigIO.liveSnapshotVerdict(stored) == .organizationMismatch { return .skip(.mixedSnapshot) }
-        if let exp = UsageFetcher.expiresAt(from: stored.keychainBlob), exp <= now {
-            return .skip(.expiredStoredToken)
+        return .stored(stored.keychainBlob)
+    }
+
+    /// 조회할 blob. 건너뛰어야 하면 nil.
+    public var blob: Data? {
+        switch self {
+        case .live(let d), .stored(let d): return d
+        case .skip: return nil
         }
-        return .fetch(stored.keychainBlob)
+    }
+}
+
+extension UsageQueryPlan {
+    /// CLI용: `UsageQuerySource.choose`에 더해, 저장 스냅샷이면 **활성 여부와 관계없이** access 토큰 만료를 본다
+    /// — 활성 계정도 라이브를 못 쓰면 저장본으로 온다. CLI는 refresh하지 않으므로 만료 토큰은 보내 봐야 401이다.
+    /// 라이브는 claude가 직접 갱신하므로 만료를 보지 않는다(만료면 401로 드러나고 활성 계정 안내가 붙는다).
+    public static func make(live: CredentialsSnapshot?, stored: CredentialsSnapshot?, now: Date) -> UsageQueryPlan {
+        switch UsageQuerySource.choose(live: live, stored: stored) {
+        case .live(let blob):
+            return .fetch(blob)
+        case .stored(let blob):
+            if let exp = UsageFetcher.expiresAt(from: blob), exp <= now { return .skip(.expiredStoredToken) }
+            return .fetch(blob)
+        case .skip(let reason):
+            return .skip(reason)
+        }
     }
 }
