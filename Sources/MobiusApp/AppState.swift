@@ -1466,7 +1466,10 @@ final class AppState: ObservableObject {
             // 승격하는 것도 함께 쉰다(조회를 못 할 거면 토큰을 회전시킬 이유가 없다).
             if usageBackoff.isBlocked(p.id, now: now) { continue }
             guard let secret = try? store.secret(for: p.id) else { continue }
-            var fetchBlob = secret.keychainBlob
+            // 섞인 저장본(토큰과 신원이 다른 조직 종류, 실패 기록 24)은 조회하지 않는다 — 다른 조직의 사용률로
+            // 후보를 고르게 된다. 고른다 해도 Switcher가 설치를 거부한다(SwitcherError.mixedSnapshot).
+            // 판정은 usageQueryBlob과 같은 UsageQuerySource.choose. needsReauth 마킹은 로컬 검증이 한다.
+            guard case .stored(var fetchBlob) = UsageQuerySource.choose(live: nil, stored: secret) else { continue }
             switch AutoSwitchEngine.candidateProbeAction(
                     expiresAt: UsageFetcher.expiresAt(from: fetchBlob),
                     now: now,

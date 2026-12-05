@@ -66,9 +66,13 @@ public enum UsageQuerySource: Equatable, Sendable {
     ///     조회하면 다른 조직의 사용량이 이 계정에 기록된다. 활성 계정은 `FallbackAuthChecker`가 검사하지 않아
     ///     needsReauth로 걸러지지 않으므로 여기서 막아야 한다.
     /// 만료는 보지 않는다 — 앱은 만료된 비활성 토큰을 refresh한 뒤 조회하고, CLI는 `UsageQueryPlan.make`가 본다.
-    public static func choose(live: CredentialsSnapshot?, stored: CredentialsSnapshot?) -> UsageQuerySource {
+    ///   ★ `stored`는 라이브를 못 쓸 때만 읽는다(autoclosure). 저장 secret 파일이 없으면 `AccountStore.secret`이
+    ///     구버전 Keychain 항목을 찾아 읽으므로, 매번 미리 읽으면 승인창 위험이 있는 접근을 쓸데없이 하게 된다
+    ///     (실패 기록 3·3b).
+    public static func choose(live: CredentialsSnapshot?,
+                              stored: @autoclosure () -> CredentialsSnapshot?) -> UsageQuerySource {
         if let live, ClaudeConfigIO.liveSnapshotVerdict(live) == .storable { return .live(live.keychainBlob) }
-        guard let stored else { return .skip(.noCredentials) }
+        guard let stored = stored() else { return .skip(.noCredentials) }
         if ClaudeConfigIO.liveSnapshotVerdict(stored) == .organizationMismatch { return .skip(.mixedSnapshot) }
         return .stored(stored.keychainBlob)
     }
@@ -86,8 +90,9 @@ extension UsageQueryPlan {
     /// CLI용: `UsageQuerySource.choose`에 더해, 저장 스냅샷이면 **활성 여부와 관계없이** access 토큰 만료를 본다
     /// — 활성 계정도 라이브를 못 쓰면 저장본으로 온다. CLI는 refresh하지 않으므로 만료 토큰은 보내 봐야 401이다.
     /// 라이브는 claude가 직접 갱신하므로 만료를 보지 않는다(만료면 401로 드러나고 활성 계정 안내가 붙는다).
-    public static func make(live: CredentialsSnapshot?, stored: CredentialsSnapshot?, now: Date) -> UsageQueryPlan {
-        switch UsageQuerySource.choose(live: live, stored: stored) {
+    public static func make(live: CredentialsSnapshot?, stored: @autoclosure () -> CredentialsSnapshot?,
+                            now: Date) -> UsageQueryPlan {
+        switch UsageQuerySource.choose(live: live, stored: stored()) {
         case .live(let blob):
             return .fetch(blob)
         case .stored(let blob):

@@ -76,4 +76,14 @@ final class UsageQueryPlanTests: XCTestCase {
         XCTAssertEqual(UsageQuerySource.choose(live: nil, stored: stored), .skip(.mixedSnapshot))
         XCTAssertNil(UsageQuerySource.choose(live: nil, stored: stored).blob)
     }
+
+    /// 라이브를 쓸 수 있으면 저장본은 읽지 않는다 — 저장 파일이 없을 때 구버전 Keychain 항목을 읽는 경로가 있다.
+    func testStoredIsNotReadWhenLiveIsUsable() {
+        let live = snap(subscription: "max", account: Self.maxAccount, expiresAt: future, access: "LIVE")
+        var reads = 0
+        func stored() -> CredentialsSnapshot? { reads += 1; return nil }
+        XCTAssertEqual(UsageQuerySource.choose(live: live, stored: stored()), .live(live.keychainBlob))
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: stored(), now: now), .fetch(live.keychainBlob))
+        XCTAssertEqual(reads, 0)
+    }
 }
