@@ -4,6 +4,8 @@
 "계정 목록 로드 실패: %@" = "Failed to load accounts: %@";
 "계정 목록을 읽지 못했어요" = "Couldn't read the account list";
 "계정 목록 파일을 해석하지 못했어요" = "Couldn't understand the account list file";
+"계정 목록 파일을 복구했어요" = "Recovered the account list file";
+"accounts.json 이 손상됐거나 더 새 버전의 형식이라, 앱이 기억하던 계정 목록으로 다시 저장했어요. 원본은 %@ 에 백업했어요." = "accounts.json was damaged or in a newer version's format, so Mobius saved the account list it had in memory. The original was backed up to %@.";
 "accounts.json 이 손상됐거나 더 새 버전의 형식이라 계정 목록 저장과 자동 전환을 멈췄어요. 원본은 %@ 에 백업했어요. 더 새 버전의 Mobius 로 업데이트하거나, accounts.json 을 지우면(계정 목록이 비고 다시 등록해야 해요) 이어서 동작해요." = "accounts.json is damaged or uses a newer version's format, so Mobius paused saving the account list and automatic switching. The original was backed up to %@. Update to a newer Mobius, or delete accounts.json (the account list will be empty and you'll need to add accounts again) to continue.";
 "accounts.json 이 손상됐거나 더 새 버전의 형식이라 계정 목록 저장과 자동 전환을 멈췄어요. 원본을 백업하지 못했으니 accounts.json 을 지우지 말고, 디스크 공간과 권한을 확인한 뒤 더 새 버전의 Mobius 로 업데이트해 주세요." = "accounts.json is damaged or uses a newer version's format, so Mobius paused saving the account list and automatic switching. The original could not be backed up, so don't delete accounts.json. Check disk space and permissions, then update to a newer Mobius.";
 "accounts.json 을 읽지 못해 계정 목록 저장과 자동 전환을 멈췄어요. 파일 권한을 확인해 주세요. 다시 읽히면 자동으로 이어서 동작해요." = "Mobius couldn't read accounts.json, so it paused saving the account list and automatic switching. Check the file's permissions. It resumes on its own once the file can be read.";

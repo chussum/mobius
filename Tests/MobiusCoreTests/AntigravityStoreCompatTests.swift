@@ -272,6 +272,64 @@ final class AntigravityStoreCompatTests: XCTestCase {
         XCTAssertTrue(try AccountStore(env: env, keychain: kc).file.accounts.contains { $0.id == x3.id })
     }
 
+    /// PR #34 메인테이너 결정: 떠 있는 동안 accounts.json 내용이 깨지면 저장을 멈추지 않고(=Claude 자동 전환이
+    /// 멈추지 않게) 원본을 백업한 뒤 메모리 사본으로 복구한다. 다시 읽기·전환 직전 확인·fresh 저장 세 경로 모두.
+    func testCorruptFileWhileRunningIsRecoveredFromMemory() throws {
+        let backupURL = AccountStore.corruptBackupURL(env: env)
+        for path in ["reload", "peek", "commit"] {
+            let (app, p) = try populated()
+            let garbage = Data("{not json \(path)".utf8)
+            try garbage.write(to: env.accountsFile)
+            switch path {
+            case "reload": XCTAssertNoThrow(try app.reloadFromDisk())
+            case "peek":
+                let peeked = try XCTUnwrap(app.peekDisk(), "복구한 사본을 돌려준다")
+                XCTAssertEqual(Set(peeked.accounts.map(\.id)), Set(p.map(\.id)))
+            default: XCTAssertNoThrow(try app.setAutoSwitch(false, provider: .claude), "저장이 그대로 이어진다")
+            }
+            XCTAssertNil(app.loadFailure, path)
+            XCTAssertTrue(app.recoveredFromCorruptFile, path)
+            XCTAssertEqual(try Data(contentsOf: backupURL), garbage, "원본은 백업에 남는다: \(path)")
+            let disk = try AccountStore(env: env, keychain: kc)
+            XCTAssertEqual(Set(disk.file.accounts.map(\.id)), Set(p.map(\.id)), "메모리 사본으로 복구: \(path)")
+            if path == "commit" { XCTAssertEqual(disk.file.autoSwitchByProvider[.claude], false) }
+            app.acknowledgeCorruptRecovery()
+            XCTAssertFalse(app.recoveredFromCorruptFile)
+            try FileManager.default.removeItem(at: env.accountsFile)
+            try? FileManager.default.removeItem(at: backupURL)
+        }
+    }
+
+    /// 시작 때부터 깨져 있으면 메모리에 계정 목록이 없다 — 빈 목록으로 덮지 않고 지금처럼 저장을 막는다(실패 기록 13).
+    func testCorruptFileAtStartupIsNotOverwrittenWithEmptyList() throws {
+        _ = try populated()
+        let garbage = Data("{not json".utf8)
+        try garbage.write(to: env.accountsFile)
+        var loadError: Error?
+        do { _ = try AccountStore(env: env, keychain: kc) } catch { loadError = error }
+        let app = AccountStore(env: env, keychain: kc, afterLoadFailure: try XCTUnwrap(loadError))
+        XCTAssertThrowsError(try app.reloadFromDisk())
+        XCTAssertNil(app.peekDisk())
+        XCTAssertThrowsError(try app.setAutoSwitch(false, provider: .claude)) {
+            XCTAssertEqual($0 as? AccountStoreError, .savesBlockedAfterLoadFailure)
+        }
+        XCTAssertFalse(app.recoveredFromCorruptFile)
+        XCTAssertEqual(try Data(contentsOf: env.accountsFile), garbage, "파일을 건드리지 않았다")
+    }
+
+    /// 백업을 쓰지 못했으면 원본이 유일한 사본이다 — 덮지 않고 저장을 막는다.
+    func testCorruptFileIsNotOverwrittenWithoutBackup() throws {
+        let (app, _) = try populated()
+        try FileManager.default.createDirectory(at: AccountStore.corruptBackupURL(env: env),
+                                                withIntermediateDirectories: true)   // 백업 자리에 폴더 → 쓰기 실패
+        let garbage = Data("{not json".utf8)
+        try garbage.write(to: env.accountsFile)
+        XCTAssertThrowsError(try app.reloadFromDisk())
+        XCTAssertNotNil(app.loadFailure)
+        XCTAssertFalse(app.recoveredFromCorruptFile)
+        XCTAssertEqual(try Data(contentsOf: env.accountsFile), garbage)
+    }
+
     /// 리뷰 3회차 Claude P3-2: 읽기 실패의 종류(권한·I/O 대 내용 손상)를 가려 알림 문구를 나눈다.
     func testLoadFailureKindDistinguishesCorruption() throws {
         _ = try populated()
