@@ -163,7 +163,8 @@ struct SettingsView: View {
         claudeInstallMessage = loc("설치 스크립트를 내려받아 실행 중입니다… (최대 1~2분)")
         Task {
             let err = await ClaudeCLI.install()
-            let info = ClaudeCLI.locate()
+            // 로그인 셸 호출(최대 30초)이라 메인 밖에서 — 이 Task 는 뷰의 메인 액터를 물려받는다.
+            let info = await Task.detached { ClaudeCLI.locate() }.value
             await MainActor.run {
                 installingClaude = false
                 claudeInfo = info

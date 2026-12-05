@@ -371,7 +371,9 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   **메모리 목록을 기준으로 지우는 정리도 하지 않는다**(`AppState.memoryRepresentsDisk` — Desktop 스냅샷 정리, 게이지
   캐시 정리). 시작 실패면 메모리는 빈 목록이라 계정마다의 Desktop 스냅샷이 모두 지워진다.
 - 설치 탐색(`AntigravityInstallInfo.shared`, 로그인 셸)은 메인 액터에서 초기화하지 않는다. `ToolInventory.runLoginShell`
-  은 30초 제한(10초면 nvm·pyenv 를 `.zprofile` 에서 띄우는 환경에서 Claude·Codex 가 "설치 안 됨"으로 보인다)(`ProcessSecurityRunner` 재사용 — stdout·stderr 를 별도 큐에서 끝까지 읽는다).
+  은 30초 제한(10초면 nvm·pyenv 를 `.zprofile` 에서 띄우는 환경에서 Claude·Codex 가 "설치 안 됨"으로 보인다).
+  ★ 그래서 로그인 셸을 부르는 확인은 **전부 메인 밖에서** 한다 — `addAccount` 의 `ClaudeCLI.isInstalled`(실패하면 셸을
+  한 번 더 돌린다), 설정의 설치 뒤 확인. 설치 탐색 캐시는 찾은 바이너리가 디스크에서 사라지면(`brew upgrade`) 다시 찾는다(`ProcessSecurityRunner` 재사용 — stdout·stderr 를 별도 큐에서 끝까지 읽는다).
 - **다운그레이드 호환(실패 기록 13 의 연장)**: 테스트는 구버전 모델의 고정 사본 두 개로 한다 — `Legacy053Models`(v0.5.3)와
   `Legacy054Models`(v0.5.4, v0.5.5 의 Models.swift 와 같다 — organizationUuid 가 들어간 첫 판). v0.5.4 보다 오래된 판이
   목록을 저장하면 Claude 프로필의 `organizationUuid` 가 빠진다. 새 버전은 그 파일을 **읽을 때마다**(앱 시작·
@@ -391,8 +393,9 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   원본 JSON 으로 보존(`JSONValue`). **모든 풀의** 프로필·풀 상태·설정 저장은 **디스크를 다시 읽고 얹는다**(`mutateFresh`) —
   처음엔 Antigravity 만 그랬는데, 그러면 Claude·Codex·설정 저장이 메모리 사본 전체를 쓰면서 그 사이 CLI 가 한 Antigravity
   전환(활성·활성 리비전)을 되돌려 리비전이 뒤로 가고, 앱이 그 전환을 외부 변경·왕복으로 오인했다(PR #34 리뷰).
-  `upsertProfile` 은 비밀을 쓴 뒤 accounts.json 저장이 실패하면 비밀을 되돌린다(주인 없는 파일이 구버전 저장 복원에서
-  확인 안 한 계정으로 되살아나지 않게).
+  `upsertProfile` 은 비밀을 쓴 뒤 accounts.json 저장이 실패하면 비밀과 `.bak` 을 되돌린다(주인 없는 파일이 구버전 저장
+  복원에서 확인 안 한 계정으로 되살아나지 않게). 단 파일이 **아직 그 upsert 가 쓴 값일 때만** — 그사이 다른 저장이 쓴
+  더 새 토큰을 지우지 않는다.
   모든 저장은 **성공한 뒤에만 메모리를 바꾼다**(저장 실패 시 활성 되돌림).
 - 미확인(실기 E2E 에서 확인할 것 — 설계 2.1·7절): agy 가 갱신한 토큰을 키체인에 다시 쓰는가(쓴다면 이전 계정 세션의
   되돌림 → `AntigravityAutoSwitchMemory.detectRoundTrip` 6시간 왕복 차단), 새 세션이 키체인 계정을 쓰는가, **소진 응답

@@ -10,7 +10,7 @@ enum AntigravityInstallInfo {
         let version: String?
     }
 
-    /// 찾은 결과는 바이너리를 찾았을 때만 계속 쓴다. 못 찾았으면(로그인 셸이 제한 시간을 넘겼거나
+    /// 찾은 결과는 바이너리를 찾았고 그 파일이 아직 있을 때만 계속 쓴다. 못 찾았으면(로그인 셸이 제한 시간을 넘겼거나
     /// Mobius 를 켠 뒤에 agy 를 설치했다) `retryAfterMiss` 뒤에 다시 찾는다 — 한 번 실패한 결과를
     /// 프로세스가 끝날 때까지 쥐면 토큰 갱신·게이지·자동 전환이 앱을 다시 켤 때까지 멈춘다.
     static let retryAfterMiss: TimeInterval = 10 * 60
@@ -27,7 +27,12 @@ enum AntigravityInstallInfo {
         let now = Date()
         let hit: Resolved? = cache.lock.withLock {
             guard let v = cache.value else { return nil }
-            return (v.binary != nil || now.timeIntervalSince(cache.resolvedAt) < retryAfterMiss) ? v : nil
+            // 찾은 바이너리가 디스크에서 사라졌으면(`brew upgrade` 가 버전 폴더를 지운다) 바로 다시 찾는다 —
+            // 옛 경로를 쥐면 바뀐 client secret 을 영영 못 읽고 UA 버전도 옛 값에 머문다.
+            if let binary = v.binary {
+                return FileManager.default.fileExists(atPath: binary.path) ? v : nil
+            }
+            return now.timeIntervalSince(cache.resolvedAt) < retryAfterMiss ? v : nil
         }
         if let hit { return hit }
         let fresh = resolve()   // 락 밖에서 — 셸이 느려도 다른 호출자를 붙잡지 않는다

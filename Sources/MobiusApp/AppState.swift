@@ -1922,16 +1922,30 @@ final class AppState: ObservableObject {
     }
 
     private var loginFlow: LoginFlowController?
+    /// CLI 설치 확인 중 — 확인이 끝나기 전의 두 번째 클릭을 막는다.
+    private var addAccountCheckInFlight = false
 
     func addAccount() {
-        guard loginFlow == nil else { return } // 진행 중이면 중복 실행 방지
-        // 계정 추가는 `claude auth login`으로 동작 — CLI가 없으면 설정에서 설치하도록 안내
-        guard ClaudeCLI.isInstalled else {
-            lastError = loc("Claude Code CLI가 필요합니다 — 설정에서 설치하세요.")
-            notify(title: loc("Claude Code CLI 필요"),
-                   body: loc("계정을 추가하려면 먼저 Claude Code CLI를 설치하세요. 설정 → 설치 현황에서 설치할 수 있어요."))
-            return
+        guard loginFlow == nil, !addAccountCheckInFlight else { return } // 진행 중이면 중복 실행 방지
+        addAccountCheckInFlight = true
+        Task { @MainActor in
+            // 설치 확인은 로그인 셸 호출(최대 30초, 실패하면 한 번 더)이라 메인 밖에서 한다 — 느린
+            // `.zprofile` 이 있는 사용자가 "계정 추가"·"다시 로그인"을 누를 때 UI 가 멈추지 않게.
+            let installed = await Task.detached { ClaudeCLI.isInstalled }.value
+            addAccountCheckInFlight = false
+            // 계정 추가는 `claude auth login`으로 동작 — CLI가 없으면 설정에서 설치하도록 안내
+            guard installed else {
+                lastError = loc("Claude Code CLI가 필요합니다 — 설정에서 설치하세요.")
+                notify(title: loc("Claude Code CLI 필요"),
+                       body: loc("계정을 추가하려면 먼저 Claude Code CLI를 설치하세요. 설정 → 설치 현황에서 설치할 수 있어요."))
+                return
+            }
+            guard loginFlow == nil else { return }
+            startLoginFlow()
         }
+    }
+
+    private func startLoginFlow() {
         let flow = LoginFlowController(io: io, store: store, switcher: switcher)
         loginFlow = flow
         Task { @MainActor in

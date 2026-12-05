@@ -410,31 +410,51 @@ public final class AccountStore: @unchecked Sendable {
         // 비밀은 commit 본문 안에서 쓰지만 accounts.json 쓰기는 그 뒤다. 메타데이터 저장이 실패하면
         // 쓴 비밀을 되돌린다 — 남겨 두면 실패로 보고한 저장이 기존 스냅샷을 이미 바꿨거나, 새 UUID 의
         // 주인 없는 파일이 나중에 구버전 저장 복원에서 확인한 적 없는 계정으로 되살아난다(PR #34 리뷰).
-        var written: (id: UUID, previous: Data?)?
+        var written: WrittenSecret?
         let profile: AccountProfile
         do {
             profile = try commitUpsert(provider: provider, nickname: nickname, identity: identity,
                                        secretData: secretData, written: &written)
         } catch {
-            if let written { rollBackSecret(for: written.id, to: written.previous) }
+            if let written { rollBackSecret(written) }
             throw error
         }
         cleanUpLegacyKeychainItem(for: profile.id, provider: provider)
         return profile
     }
 
-    private func rollBackSecret(for id: UUID, to previous: Data?) {
+    /// upsert 가 쓴 비밀과, 그 전의 스냅샷·`.bak` (되돌리기용).
+    private struct WrittenSecret {
+        let id: UUID
+        let written: Data
+        let previous: Data?
+        let previousBak: Data?
+    }
+
+    /// 파일이 **아직 이 upsert 가 쓴 값일 때만** 되돌린다 — 그사이 다른 저장(5분 동기화, 폴백 refresh,
+    /// reconcile 되저장)이 더 새 값을 썼으면 그 값을 지우지 않는다(회전 토큰이면 소비된 토큰으로 돌아간다).
+    /// `.bak` 도 upsert 전의 것으로 되돌린다 — 실패 기록 24 처럼 사고 뒤 복구·진단에 쓰는 사본이다.
+    private func rollBackSecret(_ w: WrittenSecret) {
         secretLock.withLock {
-            if let previous {
-                try? writeSecretFile(previous, for: id)
+            let url = env.secretFile(for: w.id)
+            guard (try? Data(contentsOf: url)) == w.written else { return }
+            if let previous = w.previous {
+                try? writeSecretFile(previous, for: w.id)
             } else {
-                try? FileManager.default.removeItem(at: env.secretFile(for: id))
+                try? FileManager.default.removeItem(at: url)
+            }
+            let bak = url.appendingPathExtension("bak")
+            if let previousBak = w.previousBak {
+                try? previousBak.write(to: bak, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bak.path)
+            } else {
+                try? FileManager.default.removeItem(at: bak)
             }
         }
     }
 
     private func commitUpsert(provider: Provider, nickname: String, identity: ProviderIdentity,
-                              secretData: Data, written: inout (id: UUID, previous: Data?)?) throws -> AccountProfile {
+                              secretData: Data, written: inout WrittenSecret?) throws -> AccountProfile {
         try commit(provider) { file -> AccountProfile in
             var profile: AccountProfile
             if let idx = file.firstIndex(provider: provider, matching: identity.key) {
@@ -459,9 +479,12 @@ public final class AccountStore: @unchecked Sendable {
                     file.activeByProvider[provider] = profile.id
                 }
             }
-            let previous = secretLock.withLock { try? Data(contentsOf: env.secretFile(for: profile.id)) }
+            let url = env.secretFile(for: profile.id)
+            let (previous, previousBak) = secretLock.withLock {
+                (try? Data(contentsOf: url), try? Data(contentsOf: url.appendingPathExtension("bak")))
+            }
             try writeSecretSnapshot(secretData, for: profile.id)
-            written = (profile.id, previous)
+            written = WrittenSecret(id: profile.id, written: secretData, previous: previous, previousBak: previousBak)
             return profile
         }
     }

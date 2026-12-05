@@ -691,4 +691,18 @@ final class AntigravityStoreCompatTests: XCTestCase {
                        "새 계정의 주인 없는 비밀 파일을 남기지 않는다")
         XCTAssertEqual(try store.secretData(for: p[3].id), existingBefore, "기존 계정의 스냅샷도 되돌린다")
     }
+
+    // 되돌리기는 .bak 도 upsert 전의 것으로 돌린다(실패 기록 24 의 복구·진단용 사본)
+    func testUpsertRollbackRestoresBak() throws {
+        let (store, p) = try populated()
+        try store.setSecretData(AgyFixtures.secret("g1@gmail.com", refresh: "second"), for: p[3].id)
+        let bakURL = env.secretFile(for: p[3].id).appendingPathExtension("bak")
+        let bakBefore = try Data(contentsOf: bakURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: env.appSupportDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: env.appSupportDir.path) }
+        XCTAssertThrowsError(try store.upsertProfile(nickname: "g1", provider: .antigravity,
+                                                     identity: agyIdentity("g1@gmail.com"),
+                                                     secretData: AgyFixtures.secret("g1@gmail.com", refresh: "upsert")))
+        XCTAssertEqual(try Data(contentsOf: bakURL), bakBefore, "upsert 전의 .bak 을 되돌린다")
+    }
 }
