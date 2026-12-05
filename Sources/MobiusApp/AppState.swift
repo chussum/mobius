@@ -214,7 +214,8 @@ final class AppState: ObservableObject {
     var agyLastPollAt = Date.distantPast
     var agyConsecutivePollFailures = 0
     /// invalid_grant 계정의 긴 백오프(게이지 전용 — needsReauth·엔진은 건드리지 않는다).
-    var agyDeadUntil: [UUID: Date] = [:]
+    /// 거부된 저장값의 지문을 함께 쥐어, 재로그인으로 저장값이 바뀌면 바로 풀린다.
+    var agyDeadUntil: [UUID: AntigravitySecret.DeadMark] = [:]
     var agyLastFetchAttempt: [UUID: Date] = [:]
     var agyLoggedUnknownFraction = false
     lazy var desktopSwitcher = DesktopSwitcher(env: env)

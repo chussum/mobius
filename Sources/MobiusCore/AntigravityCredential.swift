@@ -58,6 +58,23 @@ public enum AntigravitySecret {
         Data(SHA256.hash(data: data))
     }
 
+    /// refresh 토큰이 거부된 계정의 게이지 백오프. **거부된 그 저장값**의 지문을 함께 쥔다 —
+    /// 사용자가 `agy` 로 다시 로그인해 저장값이 바뀌면 백오프가 끝나기 전이라도 풀린다.
+    /// UUID 만으로 막으면 재로그인한 계정이 24시간 동안 게이지·폴·후보 확인에서 빠진다
+    /// (실패 기록 19 와 같은 래치 — 켜는 경로만 있고 끄는 경로가 없다).
+    public struct DeadMark: Equatable, Sendable {
+        public let until: Date
+        public let fingerprint: Data
+        public init(until: Date, secret: Data) {
+            self.until = until
+            self.fingerprint = AntigravitySecret.fingerprint(secret)
+        }
+        /// 지금 저장된 값으로 조회를 막는가.
+        public func blocks(now: Date, currentSecret: Data) -> Bool {
+            now < until && AntigravitySecret.fingerprint(currentSecret) == fingerprint
+        }
+    }
+
     /// 테스트·격리 환경용 값 생성기 (실측 형태 그대로).
     public static func make(email: String, accessToken: String = "at", refreshToken: String = "rt",
                             expiry: String = "2026-11-19T23:11:25.245645+09:00",

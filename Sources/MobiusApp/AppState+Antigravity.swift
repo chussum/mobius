@@ -10,7 +10,32 @@ enum AntigravityInstallInfo {
         let version: String?
     }
 
-    static let shared: Resolved = {
+    /// 찾은 결과는 바이너리를 찾았을 때만 계속 쓴다. 못 찾았으면(로그인 셸이 제한 시간을 넘겼거나
+    /// Mobius 를 켠 뒤에 agy 를 설치했다) `retryAfterMiss` 뒤에 다시 찾는다 — 한 번 실패한 결과를
+    /// 프로세스가 끝날 때까지 쥐면 토큰 갱신·게이지·자동 전환이 앱을 다시 켤 때까지 멈춘다.
+    static let retryAfterMiss: TimeInterval = 10 * 60
+
+    private final class Cache: @unchecked Sendable {
+        let lock = NSLock()
+        var value: Resolved?
+        var resolvedAt = Date.distantPast
+    }
+    private static let cache = Cache()
+
+    /// 메인 액터에서 부르지 않는다 — 처음(과 못 찾은 뒤 다시) 찾을 때 로그인 셸을 돌린다.
+    static var shared: Resolved {
+        let now = Date()
+        let hit: Resolved? = cache.lock.withLock {
+            guard let v = cache.value else { return nil }
+            return (v.binary != nil || now.timeIntervalSince(cache.resolvedAt) < retryAfterMiss) ? v : nil
+        }
+        if let hit { return hit }
+        let fresh = resolve()   // 락 밖에서 — 셸이 느려도 다른 호출자를 붙잡지 않는다
+        cache.lock.withLock { cache.value = fresh; cache.resolvedAt = now }
+        return fresh
+    }
+
+    private static func resolve() -> Resolved {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let launcher = ToolInventory.locatePath("agy", fallbackPaths: [
             "/opt/homebrew/bin/agy", "/usr/local/bin/agy", "\(home)/bin/agy",
@@ -18,7 +43,7 @@ enum AntigravityInstallInfo {
         let binary = launcher.flatMap { AntigravityInstall.resolveBinary(from: URL(fileURLWithPath: $0)) }
         let version = binary.flatMap { AntigravityInstall.version(fromBinaryPath: $0.path) }
         return Resolved(launcher: launcher, binary: binary, version: version)
-    }()
+    }
 
     static var userAgent: String { AntigravityUsageFetcher.userAgent(version: shared.version) }
 
@@ -197,13 +222,18 @@ extension AppState {
     ///   5분 폴은 자기 간격과 서킷 브레이커로 조절하므로 끈다 — 켜 두면 쿨다운으로 건너뛴 폴까지
     ///   실패로 세어 브레이커가 실제 실패 두 번 만에 열린다.
     func agyFetchReport(for id: UUID, now: Date, retryCooldown: Bool = true) async -> AntigravityQuotaReport? {
-        if let dead = agyDeadUntil[id], now < dead { return nil }
+        // 저장값(파일 읽기, 키체인 아님)을 먼저 읽는다 — 백오프가 그 값에 대한 것인지 봐야 한다.
+        guard let data = try? store.secretData(for: id) else { return nil }
+        if let dead = agyDeadUntil[id] {
+            if dead.blocks(now: now, currentSecret: data) { return nil }
+            agyDeadUntil[id] = nil   // 기한이 지났거나 재로그인으로 저장값이 바뀌었다
+            agyLastFetchAttempt[id] = nil
+        }
         if retryCooldown, let last = agyLastFetchAttempt[id],
            now.timeIntervalSince(last) < Self.usageRefreshRetryCooldown,
            (usage[id]?.fetchedAt ?? .distantPast) < last { return nil }   // 직전 시도가 실패 — 쿨다운
         agyLastFetchAttempt[id] = now
-        guard let data = try? store.secretData(for: id), let cred = AntigravitySecret.parse(data)
-        else { return nil }
+        guard let cred = AntigravitySecret.parse(data) else { return nil }
         let tokens = agyTokens
         let tokenResult = await Task.detached { await tokens.accessToken(for: cred, now: now) }.value
         let token: String
@@ -211,7 +241,8 @@ extension AppState {
         case .token(let t): token = t
         case .invalidGrant:
             // 게이지만 비우고 긴 백오프 — needsReauth·엔진은 건드리지 않는다(설계 4.3).
-            agyDeadUntil[id] = now.addingTimeInterval(Self.agyDeadBackoff)
+            agyDeadUntil[id] = AntigravitySecret.DeadMark(until: now.addingTimeInterval(Self.agyDeadBackoff),
+                                                          secret: data)
             clearUsage(for: id)
             return nil
         case .unavailable, .transient:
@@ -243,9 +274,9 @@ extension AppState {
     /// 라이브 바이트의 이메일이 출발 계정과 다르면 nil(이번 작업을 하지 않는다 — 설계 4.7).
     func agyBeginWork(departure: AccountProfile, decidedAt: Int? = nil) async -> AntigravityExpectation? {
         let store = self.store, io = agyIO
-        return await Task.detached {
+        return await BlockingIO.run {
             AntigravityExpectation.begin(departure: departure, store: store, io: io, decidedAt: decidedAt)
-        }.value
+        }
     }
 
     /// 활성 계정 조회 → 판정 → (트리거면) 기록과 후보 확인. 5분 폴과 팝오버가 같은 함수를 쓴다.
@@ -366,7 +397,7 @@ extension AppState {
     func agySwitch(to candidate: UUID, models: Set<String>, expectation: AntigravityExpectation) async {
         guard agyExpectationHolds(expectation, models: models, requireRecord: true) else { return }
         let switcher = self.switcher, store = self.store, io = agyIO, memory = agyMemory
-        let result: Result<Void, Error> = await Task.detached {
+        let result: Result<Void, Error> = await BlockingIO.run {
             Result {
                 // switchTo 가 대상 스냅샷을 읽고 되저장한 **뒤, 라이브 쓰기 바로 앞**에서 부른다.
                 // 어댑터가 쓰기 직전에 읽은 값도 작업 시작 때 본 지문과 같아야 쓴다(Codex P1-3).
@@ -377,7 +408,7 @@ extension AppState {
                                       memory: memory, forSwitch: true, now: Date())
                 }
             }
-        }.value
+        }
         let now = Date()
         switch result {
         case .failure(SwitcherError.expectationChanged):
@@ -458,9 +489,9 @@ extension AppState {
             guard store.file.accounts.contains(where: { $0.id == id && $0.provider == .antigravity })
             else { return }                              // 그사이 지워진 계정
             let switcher = self.switcher
-            let result: Result<Void, Error> = await Task.detached {
+            let result: Result<Void, Error> = await BlockingIO.run {
                 Result { try switcher.switchTo(id) }
-            }.value
+            }
             if case .failure(let error) = result {
                 // 키체인에는 썼고 목록 저장만 실패했으면 라이브는 사용자가 고른 계정이다 — 다음 대사가 그 계정을
                 // 따라가도 이전 세션의 되돌림이 아니므로 감시를 내린다(리뷰 3회차 Codex P2-1).

@@ -38,6 +38,9 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
     // 4.2 변화 감지 캐시 — "값을 다시 읽을지"를 정하는 데만 쓴다(신원 대조에는 쓰지 않는다).
     private var hasCache = false
     private var cachedMdat: Date?
+    /// 캐시한 값을 읽기 시작한 시각. 키체인 수정 시각(mdat)은 **초 단위**라, 이 값을 읽은 그 초 안에
+    /// 다시 쓰이면 mdat 이 같아 변화를 못 본다. 읽기가 mdat 의 초가 끝난 뒤에 시작됐을 때만 캐시를 믿는다.
+    private var cachedReadStart: Date?
     private var cachedEmail: String?
     private var failedMdat: Date?
     private var failedRetryAt: Date = .distantPast
@@ -136,7 +139,7 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
         if isLiveStateUnknown {
             // 예정 시각 전이면 읽지 않고, 읽기에 실패하면 다음 간격으로 미룬다(readLiveSecretData).
             let value = try readLiveSecretData()   // 성공하면 unknown 해제
-            return updateCache(value: value, mdat: attributeMdat())
+            return updateCache(value: value, mdat: attributeMdat(), readStart: now)
         }
 
         switch keychain.attributes(service: service, account: account) {
@@ -152,7 +155,10 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
             return nil
         case .found(let mdat):
             let cached: (hit: Bool, email: String?, backingOff: Bool) = lock.withLock {
-                if hasCache, cachedMdat == mdat { return (true, cachedEmail, false) }
+                if hasCache, cachedMdat == mdat,
+                   Self.cacheCoversMdat(readStart: cachedReadStart, mdat: mdat) {
+                    return (true, cachedEmail, false)
+                }
                 if let failedMdat, failedMdat == mdat, now < failedRetryAt { return (false, nil, true) }
                 return (false, nil, false)
             }
@@ -160,7 +166,7 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
             if cached.backingOff { throw AntigravityConfigError.valueReadBackingOff }
             do {
                 let value = try readLiveSecretData()
-                return updateCache(value: value, mdat: mdat)
+                return updateCache(value: value, mdat: mdat, readStart: now)
             } catch {
                 lock.withLock {
                     failedMdat = mdat
@@ -171,6 +177,18 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
         }
     }
 
+    /// 이 mdat 의 초 안에 일어난 쓰기는 모두 이 읽기보다 먼저였는가. 아니면 같은 초의 다음 쓰기가
+    /// mdat 을 바꾸지 않고 지나갈 수 있으니 다음 확인에서 한 번 더 읽는다(값은 그 뒤 몇 초면 믿을 수 있다).
+    /// 시계 오차를 감안해 1초를 더 둔다.
+    static let mdatResolution: TimeInterval = 2
+
+    static func cacheCoversMdat(readStart: Date?, mdat: Date?) -> Bool {
+        // mdat 을 못 얻는 항목은 시각으로 가를 수 없다 — 예전처럼 캐시를 쓴다(매 틱 읽기 방지).
+        guard let mdat else { return true }
+        guard let readStart else { return false }
+        return readStart >= mdat.addingTimeInterval(mdatResolution)
+    }
+
     private func attributeMdat() -> Date? {
         if case .found(let m) = keychain.attributes(service: service, account: account) { return m }
         return nil
@@ -178,11 +196,12 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
 
     /// 읽은 값으로 캐시를 갱신하고 이메일을 돌려준다. 형태 검증에 실패한 값은 "없는 것"(nil)이다 —
     /// 따로 읽은 이메일로 대신하지 않는다(설계 4.1).
-    private func updateCache(value: Data?, mdat: Date?) -> String? {
+    private func updateCache(value: Data?, mdat: Date?, readStart: Date) -> String? {
         let email = value.flatMap { AntigravitySecret.parse($0)?.email }
         lock.withLock {
             hasCache = true
             cachedMdat = value == nil ? nil : mdat
+            cachedReadStart = readStart
             cachedEmail = email
             failedMdat = nil
         }
@@ -196,9 +215,10 @@ public final class AntigravityConfigIO: ProviderConfigIO, LiveFingerprintReporti
     }
 
     public func readStableLiveSecretData(gap: Duration) async -> (data: Data, email: String)? {
-        guard let d1 = try? readLiveSecretData() else { return nil }
+        // 두 읽기는 `security` 실행이라 공용 스레드 풀 밖에서 한다(BlockingIO).
+        guard let d1 = await BlockingIO.run({ try? self.readLiveSecretData() }) else { return nil }
         try? await Task.sleep(for: gap)
-        guard let d2 = try? readLiveSecretData(), d1 == d2,
+        guard let d2 = await BlockingIO.run({ try? self.readLiveSecretData() }), d1 == d2,
               let email = AntigravitySecret.parse(d2)?.email else { return nil }
         return (d2, email)
     }

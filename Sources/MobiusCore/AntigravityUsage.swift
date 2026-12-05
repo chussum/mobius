@@ -334,7 +334,10 @@ public final class AntigravityTokenSource: @unchecked Sendable {
     let secretCandidates: @Sendable () -> [String]
 
     private let lock = NSLock()
-    private var candidatesLoaded = false
+    /// 마지막으로 후보를 찾은 시각(nil = 아직 안 찾음). 후보가 비었거나 모두 맞지 않았으면
+    /// `candidateRetry` 뒤에 다시 찾는다 — 빈 결과를 고정하면 갱신이 앱을 다시 켤 때까지 멈춘다.
+    private var candidatesLoadedAt: Date?
+    private var candidatesLoading = false
     private var candidates: [String] = []
     private var workingSecret: String?
     /// refresh 토큰 지문 → (access 토큰, 만료)
@@ -355,6 +358,28 @@ public final class AntigravityTokenSource: @unchecked Sendable {
 
     /// 만료 1분 전부터 갱신 대상으로 본다.
     static let expiryMargin: TimeInterval = 60
+    /// 후보를 못 찾았거나 모두 맞지 않았을 때 다시 찾기까지의 간격.
+    public static let candidateRetry: TimeInterval = 10 * 60
+
+    /// 후보 목록. 찾기(로그인 셸 + 바이너리 읽기)는 **락 밖에서** 한다 — 그동안 다른 호출자가
+    /// 락을 기다리며 스레드를 붙잡지 않게. 누가 찾는 중이면 기다리지 않고 지금 가진 것을 쓴다.
+    private func currentCandidates(now: Date) -> (String?, [String]) {
+        let shouldLoad: Bool = lock.withLock {
+            guard !candidatesLoading, candidates.isEmpty else { return false }
+            if let at = candidatesLoadedAt, now.timeIntervalSince(at) < Self.candidateRetry { return false }
+            candidatesLoading = true
+            return true
+        }
+        if shouldLoad {
+            let found = secretCandidates()
+            lock.withLock {
+                candidates = found
+                candidatesLoadedAt = now
+                candidatesLoading = false
+            }
+        }
+        return lock.withLock { (workingSecret, candidates) }
+    }
 
     public func accessToken(for cred: AntigravityCredential, now: Date = Date()) async -> AntigravityTokenResult {
         if cred.expiry > now.addingTimeInterval(Self.expiryMargin) { return .token(cred.accessToken) }
@@ -362,10 +387,7 @@ public final class AntigravityTokenSource: @unchecked Sendable {
         if let (tok, exp) = lock.withLock({ cache[key] }), exp > now.addingTimeInterval(Self.expiryMargin) {
             return .token(tok)
         }
-        let (known, pool): (String?, [String]) = lock.withLock {
-            if !candidatesLoaded { candidates = secretCandidates(); candidatesLoaded = true }
-            return (workingSecret, candidates)
-        }
+        let (known, pool) = currentCandidates(now: now)
         let order = known.map { [$0] + pool.filter { $0 != known } } ?? pool
         guard !order.isEmpty else { return .unavailable }
         for secret in order {
@@ -383,6 +405,13 @@ public final class AntigravityTokenSource: @unchecked Sendable {
             case .transient:
                 return .transient
             }
+        }
+        // 모든 후보가 이 client 의 secret 이 아니었다(agy 업데이트로 바뀌었을 수 있다) — 버리고
+        // candidateRetry 뒤에 바이너리에서 다시 찾는다.
+        lock.withLock {
+            candidates = []
+            workingSecret = nil
+            candidatesLoadedAt = now
         }
         return .unavailable
     }

@@ -76,6 +76,7 @@ final class AntigravityKeychainTests: XCTestCase {
     func testLiveEmailReadsValueOnlyWhenMdatChanges() throws {
         let fake = FakeSecurity()
         fake.set(AgyFixtures.secret("one@gmail.com"))
+        fake.now += 2   // mdat 의 초가 지난 뒤의 읽기만 캐시를 믿는다(아래 testSameSecondRewriteIsSeen)
         let io = fake.makeIO()
         XCTAssertEqual(try io.liveEmail(), "one@gmail.com")
         XCTAssertEqual(fake.valueReads, 1)
@@ -88,6 +89,22 @@ final class AntigravityKeychainTests: XCTestCase {
         fake.set(nil)
         XCTAssertNil(try io.liveEmail())
         XCTAssertNil(io.liveFingerprint, "로그아웃은 지문 nil")
+    }
+
+    // PR #34 리뷰: mdat 은 초 단위 — 읽은 그 초 안에 다시 쓰인 값을 놓치지 않는다
+    func testSameSecondRewriteIsSeen() throws {
+        let fake = FakeSecurity()
+        fake.set(AgyFixtures.secret("one@gmail.com"))
+        let io = fake.makeIO()
+        XCTAssertEqual(try io.liveEmail(), "one@gmail.com")
+        fake.now += 0.3
+        fake.set(AgyFixtures.secret("two@gmail.com"))   // 같은 초 — mdat 이 그대로다
+        XCTAssertEqual(try io.liveEmail(), "two@gmail.com", "같은 초의 다시 쓰기를 캐시로 가리지 않는다")
+        fake.now += 3
+        let reads = fake.valueReads
+        XCTAssertEqual(try io.liveEmail(), "two@gmail.com")
+        XCTAssertEqual(try io.liveEmail(), "two@gmail.com")
+        XCTAssertLessThanOrEqual(fake.valueReads - reads, 1, "초가 지난 뒤의 읽기는 다시 캐시를 쓴다")
     }
 
     func testUnrecognizedValueIsTreatedAsNoIdentity() throws {

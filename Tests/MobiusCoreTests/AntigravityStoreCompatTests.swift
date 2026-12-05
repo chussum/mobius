@@ -658,4 +658,37 @@ final class AntigravityStoreCompatTests: XCTestCase {
         XCTAssertEqual(disk.file.activeByProvider[.codex], p[1].id, "다른 프로세스의 변경을 덮지 않는다")
         XCTAssertFalse(disk.file.isAutoSwitchEnabled(.antigravity))
     }
+
+    // PR #34 리뷰: Claude·Codex·설정 저장이 메모리 사본으로 CLI 의 Antigravity 전환을 되돌리지 않는다
+    func testNonAntigravitySaveKeepsOtherProcessAntigravitySwitch() throws {
+        let (store, p) = try populated()
+        let revBefore = store.file.activeRevision(.antigravity)
+        let cli = try AccountStore(env: env, keychain: kc)
+        try cli.setActive(p[3].id)                        // CLI 가 Antigravity 를 g1 로 전환
+        try store.setNeedsReauth(p[0].id, true)      // 앱이 다시 읽기 전에 Claude 쪽을 저장
+        try store.setDesktopSync(true)             // 설정 저장도 같은 경로
+        let disk = try AccountStore(env: env, keychain: kc)
+        XCTAssertEqual(disk.file.activeByProvider[.antigravity], p[3].id, "CLI 의 전환을 되돌리지 않는다")
+        XCTAssertEqual(disk.file.activeRevision(.antigravity), revBefore + 1, "리비전이 뒤로 가지 않는다")
+        XCTAssertEqual(store.file.activeByProvider[.antigravity], p[3].id, "앱 메모리도 디스크를 따라간다")
+    }
+
+    // PR #34 리뷰: 메타데이터 저장이 실패하면 쓴 비밀을 되돌린다
+    func testUpsertRollsBackSecretWhenMetadataSaveFails() throws {
+        let (store, p) = try populated()
+        let existingBefore = try store.secretData(for: p[3].id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: env.appSupportDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: env.appSupportDir.path) }
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: env.secretsDir.path)) ?? [])
+        XCTAssertThrowsError(try store.upsertProfile(nickname: "g3", provider: .antigravity,
+                                                     identity: agyIdentity("g3@gmail.com"),
+                                                     secretData: AgyFixtures.secret("g3@gmail.com")))
+        XCTAssertThrowsError(try store.upsertProfile(nickname: "g1", provider: .antigravity,
+                                                     identity: agyIdentity("g1@gmail.com"),
+                                                     secretData: AgyFixtures.secret("g1@gmail.com", refresh: "new")))
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: env.secretsDir.path)) ?? [])
+        XCTAssertEqual(after.filter { !$0.hasSuffix(".bak") }, before.filter { !$0.hasSuffix(".bak") },
+                       "새 계정의 주인 없는 비밀 파일을 남기지 않는다")
+        XCTAssertEqual(try store.secretData(for: p[3].id), existingBefore, "기존 계정의 스냅샷도 되돌린다")
+    }
 }

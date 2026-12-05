@@ -83,10 +83,12 @@ enum ToolInventory {
 
     // MARK: 셸 실행 (ClaudeCLI와 공유)
 
-    /// 로그인 셸 한 번. **제한 시간(기본 10초)** 을 넘기면 종료하고 nil — `~/.zprofile` 이 멈추거나
+    /// 로그인 셸 한 번. **제한 시간(기본 30초)** 을 넘기면 종료하고 nil — `~/.zprofile` 이 멈추거나
     /// stderr 를 많이 써도 호출자가 영영 기다리지 않게 한다. stdout·stderr 는 별도 큐에서 끝까지 읽는다
     /// (읽지 않는 파이프가 차서 자식이 멈추는 일을 막는다 — 리뷰 1회차 Codex P1-6).
-    static func runLoginShell(_ command: String, timeout: TimeInterval = 10) -> String? {
+    /// 제한은 넉넉히 둔다 — nvm·pyenv 를 `.zprofile` 에서 띄우는 환경은 셸 시작만 10초를 넘기고,
+    /// 그때 nil 은 설정 화면에서 "설치 안 됨"으로 보인다. 멈춘 셸을 끝내는 안전장치일 뿐이다.
+    static func runLoginShell(_ command: String, timeout: TimeInterval = 30) -> String? {
         let runner = ProcessSecurityRunner(executable: URL(fileURLWithPath: "/bin/zsh"))
         guard case let .exited(_, stdout, _) = runner.run(["-lc", command], stdin: nil, timeout: timeout)
         else { return nil }

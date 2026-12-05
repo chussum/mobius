@@ -240,6 +240,57 @@ final class AntigravityParsingTests: XCTestCase {
         XCTAssertEqual(tried.value?.count, 3)
     }
 
+    // PR #34 리뷰: 후보를 못 찾은 결과를 고정하지 않는다(로그인 셸이 느렸거나 agy 를 나중에 설치)
+    func testEmptyCandidatesAreRetriedAfterInterval() async {
+        let lookups = Box<Int>(0)
+        let found = Box<[String]>([])
+        let transport: AntigravityTokenSource.Transport = { req in
+            (Data(#"{"access_token":"fresh","expires_in":3599}"#.utf8),
+             HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let src = AntigravityTokenSource(transport: transport,
+                                         secretCandidates: { lookups.value! += 1; return found.value! })
+        let now = RFC3339.date(from: "2026-11-19T10:00:00Z")!
+        let r1 = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"), now: now)
+        XCTAssertEqual(r1, .unavailable)
+        _ = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"), now: now.addingTimeInterval(60))
+        XCTAssertEqual(lookups.value, 1, "간격 안에서는 다시 찾지 않는다")
+        found.value = ["GOCSPX-good"]
+        let r2 = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"),
+                                       now: now.addingTimeInterval(AntigravityTokenSource.candidateRetry + 1))
+        XCTAssertEqual(r2, .token("fresh"))
+        XCTAssertEqual(lookups.value, 2)
+    }
+
+    // PR #34 리뷰: 모든 후보가 맞지 않으면(agy 업데이트) 간격 뒤 바이너리에서 다시 찾는다
+    func testAllWrongCandidatesAreReloadedAfterInterval() async {
+        let lookups = Box<Int>(0)
+        let transport: AntigravityTokenSource.Transport = { req in
+            (Data(#"{"error":"invalid_client"}"#.utf8),
+             HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+        }
+        let src = AntigravityTokenSource(transport: transport,
+                                         secretCandidates: { lookups.value! += 1; return ["GOCSPX-old"] })
+        let now = RFC3339.date(from: "2026-11-19T10:00:00Z")!
+        _ = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"), now: now)
+        _ = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"), now: now.addingTimeInterval(60))
+        XCTAssertEqual(lookups.value, 1)
+        _ = await src.accessToken(for: cred(expiry: "2026-11-19T00:00:00Z"),
+                                  now: now.addingTimeInterval(AntigravityTokenSource.candidateRetry + 1))
+        XCTAssertEqual(lookups.value, 2)
+    }
+
+    // PR #34 리뷰: 거부된 refresh 토큰의 백오프는 저장값이 바뀌면(재로그인) 풀린다
+    func testDeadMarkClearsWhenStoredSecretChanges() {
+        let now = Date()
+        let old = AgyFixtures.secret("a@b.c", refresh: "dead")
+        let mark = AntigravitySecret.DeadMark(until: now.addingTimeInterval(24 * 3600), secret: old)
+        XCTAssertTrue(mark.blocks(now: now, currentSecret: old))
+        XCTAssertFalse(mark.blocks(now: now, currentSecret: AgyFixtures.secret("a@b.c", refresh: "relogin")),
+                       "재로그인으로 저장값이 바뀌면 바로 다시 조회한다")
+        XCTAssertFalse(mark.blocks(now: now.addingTimeInterval(24 * 3600 + 1), currentSecret: old))
+    }
+
     func testInvalidGrantIsReportedNotRetriedWithOtherSecrets() async {
         let count = Box<Int>(0)
         let transport: AntigravityTokenSource.Transport = { req in

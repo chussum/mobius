@@ -183,3 +183,18 @@ public final class CLIKeychain: KeychainClient, @unchecked Sendable {
         }
     }
 }
+
+/// 막히는(blocking) 작업을 Swift 공용 스레드 풀 **밖**의 전용 큐에서 돌리고 결과를 기다린다.
+/// `security` 실행은 세마포어로 최대 제한 시간(+1초)만큼 스레드를 붙잡는다. 이것을 `Task.detached` 나
+/// async 함수에서 그대로 부르면 공용 풀 스레드를 붙잡아, 키체인 승인창·잠김이 겹칠 때 코어 수가 적은
+/// Mac 에서 URLSession continuation 이나 다른 풀의 작업까지 그만큼 늦어진다(PR #34 리뷰).
+public enum BlockingIO {
+    private static let queue = DispatchQueue(label: "dev.chussum.mobius.blocking-io",
+                                             qos: .utility, attributes: .concurrent)
+
+    public static func run<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: body()) }
+        }
+    }
+}

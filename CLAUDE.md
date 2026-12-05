@@ -275,7 +275,10 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
 - **agy 항목의 값 읽기·쓰기는 `CLIKeychain` 만**: security CLI, 5초 제한, 네이티브 폴백 없음(`SystemKeychain` 은
   CLI 실패 시 SecItemUpdate 로 떨어져 파티션을 재도장한다 — 실패 기록 12). 쓰기는 `-i` 표준 입력만, 4,096B
   한 줄 가드. **쓰기가 실패하거나 시간을 넘기면 "모름"** — 값을 읽어 확인할 때까지(1분→5분→15분) 쓰기·자동 전환을
-  멈추고 카드에 "계정 상태 확인 중". 삭제는 하지 않는다. 이 확인 일정은 **`readLiveSecretData` 하나에서** 지킨다 —
+  멈추고 카드에 "계정 상태 확인 중". 삭제는 하지 않는다. ★ 변화 감지의 mdat 은 **초 단위**라, 값을 읽은 그 초 안에
+  다시 쓰이면 mdat 이 같아 놓친다 — 읽기가 mdat 의 초(+1초 여유)가 지난 뒤 시작됐을 때만 캐시를 믿는다
+  (`AntigravityConfigIO.cacheCoversMdat`). 비용은 쓰기 직후 한 번 더 읽는 것뿐이다. `security` 실행은 세마포어로 스레드를
+  붙잡으므로 async 경로에서는 `BlockingIO.run`(공용 스레드 풀 밖의 전용 큐)으로 부른다. 이 확인 일정은 **`readLiveSecretData` 하나에서** 지킨다 —
   변화 감지뿐 아니라 수동 전환의 되저장, 팝오버·자동 전환의 작업 시작 확인도 예정 시각 전에는 읽지 않는다.
   쓰기 실패 **전에** 시작한 읽기는 끝나도 "모름"을 풀지 않는다(쓰기 실패 횟수로 가려낸다 — 분리된 대사와 자동 전환이
   동시에 돌 수 있다). 그런 늦은 읽기는 재시도 일정(`unknownAttempts`·`unknownNextCheck`)도 바꾸지 않는다 — 새 쓰기
@@ -301,8 +304,12 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
 - **토큰 갱신은 메모리에서만**: `POST https://oauth2.googleapis.com/token`(form), client `1071006060591-tmhssin2…`,
   **refresh 토큰 회전 없음**(실측) → 저장본·라이브를 안 바꾼다. **client secret 은 저장소에 없다** — 설치된 agy
   바이너리(`command -v agy` → 래퍼의 `exec` 대상을 따라감 → Caskroom 바이너리)에서 `GOCSPX-`+28자 후보를 실행 중에
-  찾아 차례로 시도(`invalid_client` 는 계정 영향 없음). 못 찾으면 갱신 없이 게이지 stale. `invalid_grant` 는 게이지만
-  비우고 24시간 백오프(needsReauth·엔진 미접촉). ★ **Mobius 는 agy 를 실행하지 않는다**(`--version` 도) — 버전은
+  찾아 차례로 시도(`invalid_client` 는 계정 영향 없음). 못 찾으면 갱신 없이 게이지 stale. ★ 못 찾은 결과(빈 후보,
+  모든 후보 `invalid_client`, 설치 탐색 실패)는 **고정하지 않고 10분 뒤 다시 찾는다** — 고정하면 로그인 셸이 한 번
+  느렸거나 Mobius 를 켠 뒤 agy 를 설치한 사용자의 갱신·게이지·자동 전환이 앱 재시작까지 멈춘다. 찾기는 락 밖에서.
+  `invalid_grant` 는 게이지만 비우고 24시간 백오프(needsReauth·엔진 미접촉). ★ 백오프는 **거부된 저장값의 지문**에
+  묶는다(`AntigravitySecret.DeadMark`) — UUID 에만 묶으면 `agy` 로 다시 로그인해도 24시간 그 계정이 게이지·폴·후보에서
+  빠진다(실패 기록 19 의 래치와 같은 모양). ★ **Mobius 는 agy 를 실행하지 않는다**(`--version` 도) — 버전은
   Caskroom 경로에서 읽는다(사용자 환경의 agy 실행 경로 제한 결정과 충돌하지 않게).
 - **자동 전환(옵트인, 기본 꺼짐 — `Provider.autoSwitchDefault`)**: "쓰던 모델(들)이 **명시적인 0** 이 되면, 그 모델
   모두에 **명시적인 여유가 확인된** 다음 계정으로". 계정 전체 소진 판정·primary 자동 복귀 없음(`AutoSwitchPolicy.
@@ -364,7 +371,7 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   **메모리 목록을 기준으로 지우는 정리도 하지 않는다**(`AppState.memoryRepresentsDisk` — Desktop 스냅샷 정리, 게이지
   캐시 정리). 시작 실패면 메모리는 빈 목록이라 계정마다의 Desktop 스냅샷이 모두 지워진다.
 - 설치 탐색(`AntigravityInstallInfo.shared`, 로그인 셸)은 메인 액터에서 초기화하지 않는다. `ToolInventory.runLoginShell`
-  은 10초 제한(`ProcessSecurityRunner` 재사용 — stdout·stderr 를 별도 큐에서 끝까지 읽는다).
+  은 30초 제한(10초면 nvm·pyenv 를 `.zprofile` 에서 띄우는 환경에서 Claude·Codex 가 "설치 안 됨"으로 보인다)(`ProcessSecurityRunner` 재사용 — stdout·stderr 를 별도 큐에서 끝까지 읽는다).
 - **다운그레이드 호환(실패 기록 13 의 연장)**: 테스트는 구버전 모델의 고정 사본 두 개로 한다 — `Legacy053Models`(v0.5.3)와
   `Legacy054Models`(v0.5.4, v0.5.5 의 Models.swift 와 같다 — organizationUuid 가 들어간 첫 판). v0.5.4 보다 오래된 판이
   목록을 저장하면 Claude 프로필의 `organizationUuid` 가 빠진다. 새 버전은 그 파일을 **읽을 때마다**(앱 시작·
@@ -381,7 +388,11 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   꺼짐. 그 직후 CLI `list`·`status` 는 저장하지 않고 라이브 신원만 메모리 활성에 반영한다
   (`reflectLiveActiveWithoutSaving`). accounts.json 이 **있는데 읽지 못하면** throw — 없는 것으로 보고 메모리 사본으로
   덮어쓰지 않는다(위 저장 거부). 모르는 provider 항목·맵 키는
-  원본 JSON 으로 보존(`JSONValue`). Antigravity 프로필·풀 상태 저장은 **디스크를 다시 읽고 얹는다**(`mutateFresh`).
+  원본 JSON 으로 보존(`JSONValue`). **모든 풀의** 프로필·풀 상태·설정 저장은 **디스크를 다시 읽고 얹는다**(`mutateFresh`) —
+  처음엔 Antigravity 만 그랬는데, 그러면 Claude·Codex·설정 저장이 메모리 사본 전체를 쓰면서 그 사이 CLI 가 한 Antigravity
+  전환(활성·활성 리비전)을 되돌려 리비전이 뒤로 가고, 앱이 그 전환을 외부 변경·왕복으로 오인했다(PR #34 리뷰).
+  `upsertProfile` 은 비밀을 쓴 뒤 accounts.json 저장이 실패하면 비밀을 되돌린다(주인 없는 파일이 구버전 저장 복원에서
+  확인 안 한 계정으로 되살아나지 않게).
   모든 저장은 **성공한 뒤에만 메모리를 바꾼다**(저장 실패 시 활성 되돌림).
 - 미확인(실기 E2E 에서 확인할 것 — 설계 2.1·7절): agy 가 갱신한 토큰을 키체인에 다시 쓰는가(쓴다면 이전 계정 세션의
   되돌림 → `AntigravityAutoSwitchMemory.detectRoundTrip` 6시간 왕복 차단), 새 세션이 키체인 계정을 쓰는가, **소진 응답

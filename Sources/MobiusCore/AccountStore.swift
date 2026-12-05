@@ -345,7 +345,7 @@ public final class AccountStore: @unchecked Sendable {
     /// 값도 되돌린다」). 활성 값이 바뀐 풀은 활성 리비전을 1 늘린다.
     ///
     /// - Parameter fresh: true 면 저장 직전에 **디스크의 파일을 다시 읽어** 그 위에 변경만 얹는다
-    ///   (`mutateFresh`). Antigravity 프로필과 풀 상태를 바꾸는 모든 저장이 이 경로다 — 앱과 CLI 가
+    ///   (`mutateFresh`). 프로필과 풀 상태를 바꾸는 모든 저장이 이 경로다 — 앱과 CLI 가
     ///   각자 메모리의 전체 목록을 저장하는 경합의 창을 줄인다(설계 3절, 없애지는 못한다).
     @discardableResult
     private func commit<T>(fresh: Bool, _ body: (inout AccountsFile) throws -> T) throws -> T {
@@ -377,10 +377,14 @@ public final class AccountStore: @unchecked Sendable {
         return result
     }
 
-    /// 프로바이더 단위 변경: Antigravity 면 디스크를 다시 읽어 얹는다.
+    /// 프로바이더 단위 변경. **모든 풀이** 디스크를 다시 읽어 그 위에 얹는다.
+    /// Antigravity 만 fresh 로 두면, Claude·Codex·설정 저장이 메모리 사본 전체를 쓰면서 그 사이 CLI 가 한
+    /// Antigravity 전환(활성·활성 리비전)을 되돌린다 — 리비전이 뒤로 가 "활성 변경마다 리비전이 오른다"는
+    /// 불변식이 깨지고, 앱은 그 전환을 외부 변경·왕복으로 오인한다(PR #34 리뷰). 다른 풀도 CLI 전환과 같은
+    /// 경합이 있으므로 예외를 두지 않는다. 비용은 저장마다 accounts.json 읽기 한 번이다.
     @discardableResult
     private func commit<T>(_ provider: Provider?, _ body: (inout AccountsFile) throws -> T) throws -> T {
-        try commit(fresh: provider == .antigravity, body)
+        try commit(fresh: true, body)
     }
 
     /// 디스크의 최신 파일 위에 변경을 얹어 저장한다(설계 3절 `mutateFresh`).
@@ -403,7 +407,35 @@ public final class AccountStore: @unchecked Sendable {
                               identity: ProviderIdentity, secretData: Data) throws -> AccountProfile {
         // 구버전 키체인 항목 정리는 저장 잠금을 놓은 **뒤에** 한다 — 키체인 호출이 멈추면 다른 저장
         // (메인 액터의 설정 저장 등)이 그만큼 기다리게 된다(리뷰 2회차 Codex P1-4).
-        let profile = try commit(provider) { file -> AccountProfile in
+        // 비밀은 commit 본문 안에서 쓰지만 accounts.json 쓰기는 그 뒤다. 메타데이터 저장이 실패하면
+        // 쓴 비밀을 되돌린다 — 남겨 두면 실패로 보고한 저장이 기존 스냅샷을 이미 바꿨거나, 새 UUID 의
+        // 주인 없는 파일이 나중에 구버전 저장 복원에서 확인한 적 없는 계정으로 되살아난다(PR #34 리뷰).
+        var written: (id: UUID, previous: Data?)?
+        let profile: AccountProfile
+        do {
+            profile = try commitUpsert(provider: provider, nickname: nickname, identity: identity,
+                                       secretData: secretData, written: &written)
+        } catch {
+            if let written { rollBackSecret(for: written.id, to: written.previous) }
+            throw error
+        }
+        cleanUpLegacyKeychainItem(for: profile.id, provider: provider)
+        return profile
+    }
+
+    private func rollBackSecret(for id: UUID, to previous: Data?) {
+        secretLock.withLock {
+            if let previous {
+                try? writeSecretFile(previous, for: id)
+            } else {
+                try? FileManager.default.removeItem(at: env.secretFile(for: id))
+            }
+        }
+    }
+
+    private func commitUpsert(provider: Provider, nickname: String, identity: ProviderIdentity,
+                              secretData: Data, written: inout (id: UUID, previous: Data?)?) throws -> AccountProfile {
+        try commit(provider) { file -> AccountProfile in
             var profile: AccountProfile
             if let idx = file.firstIndex(provider: provider, matching: identity.key) {
                 file.accounts[idx].nickname = nickname
@@ -427,11 +459,11 @@ public final class AccountStore: @unchecked Sendable {
                     file.activeByProvider[provider] = profile.id
                 }
             }
+            let previous = secretLock.withLock { try? Data(contentsOf: env.secretFile(for: profile.id)) }
             try writeSecretSnapshot(secretData, for: profile.id)
+            written = (profile.id, previous)
             return profile
         }
-        cleanUpLegacyKeychainItem(for: profile.id, provider: provider)
-        return profile
     }
 
     /// Claude 편의 경로 — 스냅샷에서 신원을 추출해 등록한다 (CLI capture·LoginFlow용).
