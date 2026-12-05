@@ -4,24 +4,33 @@ extension UsageSnapshot {
     /// CLI `list --usage` 표시용 — 계정 창(5시간, 주간)의 사용률과 리셋 시각(남은 시간 + 절대 시각).
     /// 창 이름은 앱 카드(`AccountCardView.gauges`의 "5시간"/"주간")와 맞춘다.
     /// 모델 전용 한도(`scopedLimits`)는 일부러 싣지 않는다 — 계정 창과 구분되는 별개 한도다.
+    /// ★ 값이 없는 창은 줄째 숨긴다 — 앱 카드도 `fiveHourPercent`가 nil이면 그 게이지를 그리지 않는다.
+    ///   "?"로 찍으면 조회가 고장 난 것처럼 읽힌다(실측 2026-12-05: 활성 계정의 five_hour가 비어서 왔다).
+    ///   두 창이 다 없으면(모델 전용 한도만 온 응답) 아무 줄도 없으면 조회가 안 된 것처럼 보이므로 한 줄로 밝힌다.
     public func summaryLines(now: Date, timeZone: TimeZone = .current) -> [String] {
-        [Self.summaryRow("5시간", fiveHourPercent, fiveHourResetsAt, now: now, timeZone: timeZone),
-         Self.summaryRow("주간", sevenDayPercent, sevenDayResetsAt, now: now, timeZone: timeZone)]
+        let rows = [("5시간", fiveHourPercent, fiveHourResetsAt), ("주간", sevenDayPercent, sevenDayResetsAt)]
+            .compactMap { label, pct, reset in
+                pct.map { Self.summaryRow(label, $0, reset, now: now, timeZone: timeZone) }
+            }
+        return rows.isEmpty ? ["사용량: 표시할 5시간, 주간 값 없음"] : rows
     }
 
-    static func summaryRow(_ label: String, _ percent: Double?, _ resetsAt: Date?,
+    static func summaryRow(_ label: String, _ percent: Double, _ resetsAt: Date?,
                            now: Date, timeZone: TimeZone) -> String {
         // 내림한다 - 반올림하면 99.6%가 "100%"로 보여 아직 남은 창이 소진된 것처럼 읽힌다.
-        let pct = percent.map { "\(Int($0.rounded(.down)))%" } ?? "?"
-        return "\(label) \(pct)  리셋 \(resetText(resetsAt, now: now, timeZone: timeZone))"
+        "\(label) \(Int(percent.rounded(.down)))%  리셋 \(resetText(resetsAt, now: now, timeZone: timeZone))"
     }
 
     /// "4시간 22분 후 (18:30)" / "5일 1시간 52분 후 (10/28 16:00)". 시각이 없거나 이미 지났으면 "-".
     /// 리셋이 `now`와 같은 날(그 시간대 달력 기준)이 아니면 날짜를 붙인다 - 23:00에 본 "03:00"이 오늘인지 내일인지 갈리게.
     /// ★ 일 단위여도 분까지 적는다 — 절대 시각과 대조할 때 어긋나 보이지 않게.
     static func resetText(_ date: Date?, now: Date, timeZone: TimeZone) -> String {
-        guard let date, date > now else { return "-" }
-        let mins = Int(date.timeIntervalSince(now) / 60)
+        guard let raw = date, raw > now else { return "-" }
+        // 분 단위로 반올림한다 - API는 리셋 시각을 "07:59:59.8"처럼 정각 직전으로 줄 때가 있어(실패 기록 21,
+        // 실측 2026-12-05), 초를 버리면 같은 리셋이 실행할 때마다 "08:00"과 "07:59"를 오간다.
+        let date = Date(timeIntervalSinceReferenceDate: (raw.timeIntervalSinceReferenceDate / 60).rounded() * 60)
+        // 남은 시간도 가장 가까운 분으로 — 내림하면 반올림한 절대 시각과 1분씩 어긋난다.
+        let mins = Int((raw.timeIntervalSince(now) / 60).rounded())
         let days = mins / 1440, rem = mins % 1440
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
