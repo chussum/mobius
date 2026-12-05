@@ -1059,18 +1059,21 @@ final class AppState: ObservableObject {
         //   `matches`를 직접 쓰면 관대한 쪽 규칙이 되어, 조직 미상 프로필이 아직 활성 마커를
         //   쥐고 있는 동안 라이브가 이미 다른 조직으로 바뀌어 있어도 통과한다 — 그러면 org-A
         //   토큰으로 조회한 사용량이 그 프로필에 기록된다(바로 이 주석이 말하는 오귀인).
+        var live: CredentialsSnapshot?
         if store.file.activeAccountID == accountID,
            let idx = store.file.accounts.firstIndex(where: { $0.id == accountID }),
            let liveKey = try? io.liveAccountKey(),
-           store.file.firstIndex(provider: io.provider, matching: liveKey) == idx,
-           let live = try? io.readLiveSnapshot() {
-            return live.keychainBlob
+           store.file.firstIndex(provider: io.provider, matching: liveKey) == idx {
+            live = try? io.readLiveSnapshot()
         }
-        // 라이브를 못 쓰는 경우(신원 불일치·Keychain 읽기 실패)엔 **저장 스냅샷으로 내려온다.**
-        // 저장 secret은 계정 id로 꺼내므로 오귀인 위험이 없다 — 낡아서 조회가 실패할 수는
+        // 라이브를 못 쓰는 경우(신원 불일치·Keychain 읽기 실패·토큰이 다른 조직 것)엔 **저장 스냅샷으로
+        // 내려온다.** 저장 secret은 계정 id로 꺼내므로 대개 오귀인 위험이 없다 — 낡아서 조회가 실패할 수는
         // 있고, 그건 보류 트리거가 다시 시도한다. 여기서 nil로 끝내면 P3(월 지출) 교차확인은
         // 재시도 장치가 없어 그 hit이 통째로 사라진다(셀프리뷰 지적).
-        return (try? store.secret(for: accountID))?.keychainBlob
+        // ★ 예외 둘(실패 기록 24): 열쇠가 맞아도 라이브 토큰이 다른 조직 것이면 쓰지 않고, 저장본 자체가
+        //   섞였으면(토큰 Team·신원 Max) nil이다 — 그 토큰으로 조회하면 다른 조직의 사용량이 이 계정의
+        //   게이지와 한도 판정에 들어간다. 판정은 CLI와 같은 `UsageQuerySource.choose`.
+        return UsageQuerySource.choose(live: live, stored: try? store.secret(for: accountID)).blob
     }
 
     /// 계정별 마지막 **네트워크** 검증 시도 시각 — 실패 시 백오프용(HitAttribution.cooldown).
@@ -1463,7 +1466,10 @@ final class AppState: ObservableObject {
             // 승격하는 것도 함께 쉰다(조회를 못 할 거면 토큰을 회전시킬 이유가 없다).
             if usageBackoff.isBlocked(p.id, now: now) { continue }
             guard let secret = try? store.secret(for: p.id) else { continue }
-            var fetchBlob = secret.keychainBlob
+            // 섞인 저장본(토큰과 신원이 다른 조직 종류, 실패 기록 24)은 조회하지 않는다 — 다른 조직의 사용률로
+            // 후보를 고르게 된다. 고른다 해도 Switcher가 설치를 거부한다(SwitcherError.mixedSnapshot).
+            // 판정은 usageQueryBlob과 같은 UsageQuerySource.choose. needsReauth 마킹은 로컬 검증이 한다.
+            guard case .stored(var fetchBlob) = UsageQuerySource.choose(live: nil, stored: secret) else { continue }
             switch AutoSwitchEngine.candidateProbeAction(
                     expiresAt: UsageFetcher.expiresAt(from: fetchBlob),
                     now: now,

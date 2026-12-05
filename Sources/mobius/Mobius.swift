@@ -60,32 +60,39 @@ func fmtReset(_ p: AccountProfile) -> String {
     return "  [\(label) — \(mins / 60)시간 \(mins % 60)분 후 리셋]"
 }
 
-/// `list --usage`가 usage 조회에 쓸 자격증명 blob. **활성 계정은 라이브 토큰**을 쓴다 — 저장 스냅샷은
-/// claude가 라이브를 갱신하는 동안 만료돼 있을 수 있다. 라이브 열쇠(이메일+조직)가 이 프로필과 일치할
-/// 때만 쓴다(AppState.usageQueryBlob과 같은 규칙 — 어긋난 라이브 토큰으로 조회해 다른 계정의 값을
-/// 보여주지 않는다). 열쇠가 맞아도 Keychain 토큰은 다른 조직 것일 수 있으므로(실패 기록 24), 저장 경로와
-/// 같은 판정(`liveSnapshotVerdict == .storable`)을 통과할 때만 쓴다. 아니면 저장 스냅샷으로 내려온다.
-func usageBlob(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) -> Data? {
-    if store.file.activeByProvider[.claude] == p.id,
-       let idx = store.file.accounts.firstIndex(where: { $0.id == p.id }),
-       let liveKey = try? io.liveAccountKey(),
-       store.file.firstIndex(provider: io.provider, matching: liveKey) == idx,
-       let live = try? io.readLiveSnapshot(),
-       ClaudeConfigIO.liveSnapshotVerdict(live) == .storable {
-        return live.keychainBlob
-    }
-    return (try? store.secret(for: p.id))?.keychainBlob
+/// `list --usage`가 쓸 라이브 스냅샷. **활성 계정이고 라이브 열쇠(이메일+조직)가 이 프로필과 일치할 때만**
+/// 읽는다(AppState.usageQueryBlob과 같은 규칙 — 어긋난 라이브 토큰으로 조회해 다른 계정의 값을 보여주지 않는다).
+/// 토큰이 정말 이 조직 것인지(`.storable`)는 `UsageQuerySource.choose`가 본다(실패 기록 24).
+/// ★ 값싼 열쇠 확인을 먼저 — readLiveSnapshot은 security CLI 서브프로세스다(실패 기록 3b).
+func usableLiveSnapshot(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) -> CredentialsSnapshot? {
+    guard store.file.activeByProvider[.claude] == p.id,
+          let idx = store.file.accounts.firstIndex(where: { $0.id == p.id }),
+          let liveKey = try? io.liveAccountKey(),
+          store.file.firstIndex(provider: io.provider, matching: liveKey) == idx
+    else { return nil }
+    return try? io.readLiveSnapshot()
 }
 
 /// 계정 한 줄 아래에 붙일 사용량 행. 429면 서버가 준 대기 시간을 그대로 밝힌다(재시도하지 않는다).
+/// CLI에서 refresh하지 않는다 - 같은 계정의 동시 refresh를 막는 합류 장치(FallbackAuthChecker.inFlight)가
+/// 앱 프로세스 안에서만 동작한다.
 func usageLines(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) async -> [String] {
-    guard let blob = usageBlob(for: p, store: store, io: io) else { return ["사용량: 저장된 자격증명 없음"] }
     let isActive = store.file.activeByProvider[.claude] == p.id
-    // 활성이 아닌 계정의 저장 access 토큰은 대개 만료돼 있다(TTL 약 1시간). 만료 토큰으로 보내면 401만 받고
-    // 같은 계정의 조회 제한도 깎으므로(실패 기록 25) 보내지 않는다. CLI에서 refresh하지도 않는다 - 같은 계정의
-    // 동시 refresh를 막는 합류 장치(FallbackAuthChecker.inFlight)가 앱 프로세스 안에서만 동작한다.
-    if !isActive, let exp = UsageFetcher.expiresAt(from: blob), exp <= Date() {
-        return ["사용량: 저장 토큰 만료 (앱 팝오버를 열면 갱신됩니다)"]
+    let plan = UsageQueryPlan.make(live: usableLiveSnapshot(for: p, store: store, io: io),
+                                   stored: try? store.secret(for: p.id), now: Date())
+    let blob: Data
+    switch plan {
+    case .fetch(let data):
+        blob = data
+    case .skip(.noCredentials):
+        return ["사용량: 저장된 자격증명 없음"]
+    case .skip(.mixedSnapshot):
+        return ["사용량: 저장 자격증명이 다른 조직 것과 섞여 있어 조회하지 않음"]
+    case .skip(.expiredStoredToken):
+        // 비활성 계정은 앱 팝오버가 refresh해 준다. 활성 계정은 라이브를 못 써서 저장본으로 온 것이고,
+        // 저장본은 앱의 5분 동기화가 라이브에서 다시 채운다.
+        return [isActive ? "사용량: 지금 로그인을 확인하지 못했고 저장 토큰은 만료됨" :
+                           "사용량: 저장 토큰 만료 (앱 팝오버를 열면 갱신됩니다)"]
     }
     switch await UsageFetcher.fetchOutcome(keychainBlob: blob) {
     case .ok(let snap):
