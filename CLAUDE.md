@@ -425,6 +425,11 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
 - UI E2E 는 접근성 API(클릭·트리 덤프)와 `screencapture -l <창 ID>` 로 한다. TCC 권한은 터미널 앱이 아니라
   **명령을 띄운 책임 프로세스**(Claude Code 면 `~/.local/share/claude/versions/<ver>`)에 줘야 한다 — tccd 로그의
   `AUTHREQ_ATTRIBUTION` 의 `responsible` 로 확인한다.
+- ★ **sdk 14.0으로 기록된 빌드로 디자인을 판단하지 말 것**(2026-12-05) — 그 빌드에서는 팝오버가 각진 모서리,
+  위아래 빈 띠, 네모 그림자로 보여 "Tahoe 디자인이 깨졌다"고 착각해 시스템 배경 숨기기·그림자 직접 그리기·창 크기
+  강제 조정 우회까지 만들었다. #38의 make-app.sh(sdk 27.2 기록)로 다시 빌드하니 우회 없이 정상이었다 — 우회는
+  버렸다. UI를 보기 전에 위 `otool` 확인부터. macOS 26+ 디자인 조정(카드 판·모서리·유리 버튼)은
+  `ModernStyle.swift`의 `#available(macOS 26, *)` 분기에만 둔다(macOS 14~15는 예전 모양).
 
 ### 서명 (Keychain 승인창 영구 방지)
 - ad-hoc 서명(`-s -`)은 **리빌드마다 정체성이 바뀌어** "항상 허용"이 매번 리셋됨.

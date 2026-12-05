@@ -579,10 +579,11 @@ struct AccountListView: View {
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13))
-                .frame(width: 28, height: 28)
+                .frame(width: ModernStyle.isGlassOS ? 16 : 28,
+                       height: ModernStyle.isGlassOS ? 16 : 28)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).foregroundStyle(.secondary)
+        .footerIconButtonStyle()
         .help(help)
     }
 }
