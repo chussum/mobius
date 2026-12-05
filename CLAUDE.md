@@ -875,6 +875,11 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState + Views/ + LoginFlow 
     첫 열기의 onAppear와 겹치면 1초 안에서 합친다). (b) `make-app.sh`가 빌드 뒤 기록된 sdk가 설치된 SDK보다
     낮으면 실패한다. `--build-system native`는 sdk는 맞지만 `Bundle.module`이 빌드 폴더를 먼저 찾는다는
     제보가 있어 쓰지 않았다(`Bundle.module` 자체는 실패 기록 27로 앱에서 없앴다).
+    ★ **(b)만으로는 Xcode 27만 있는 Mac에서 앱을 아예 못 만든다(2026-12-05)** — macOS 27에서 Xcode 26이
+    도는지는 미확인이고, 설치된 Xcode가 27뿐이면 검사가 매번 멈춘다. → `make-app.sh`가 기록값이 낮으면 `vtool
+    -set-build-version macos <minos> <설치된 SDK> -replace`로 **sdk 칸만** 바로잡고 다시 검사한다. 실제로 그
+    SDK로 컴파일·링크됐으므로 틀린 기록을 고치는 것이다. minos(14.0)는 그대로라 macOS 14 이상에서 실행된다.
+    서명은 그 뒤 번들 전체를 다시 하므로 vtool이 깨뜨린 링커 서명은 문제없다(`codesign --verify --strict` 통과).
     교훈: 화면이 "보일 때" 오는 SwiftUI 콜백은 링크된 SDK에 따라 의미가 바뀐다. 네트워크 조회 같은 부작용의
     유일한 트리거로 쓰지 말고, 창 수준의 신호를 함께 받아라.
 

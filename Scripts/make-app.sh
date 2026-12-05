@@ -11,18 +11,39 @@ if grep -rn "Bundle\.module\b" Sources --include='*.swift' | grep -v '^[^:]*:[0-
   exit 1
 fi
 swift build -c release
-# 실행파일에 기록된 SDK 버전 확인 (이슈 #31). Swift 6.4의 기본 빌드 시스템은 SDK 27.0으로
-# 빌드해도 sdk 14.0(배포 최소 버전)을 기록한다. SwiftUI는 이 값에 따라 동작을 바꿔서, 그렇게
-# 만든 앱은 팝오버를 다시 열어도 onAppear가 오지 않았다. 설치된 SDK보다 낮게 기록되면 멈춘다.
+# 실행파일에 기록된 SDK 버전 확인 (이슈 #31). Swift 6.4(Xcode 27)의 기본 빌드 시스템은 SDK 27.x로
+# 컴파일·링크해도 LC_BUILD_VERSION의 sdk 칸에 배포 최소 버전(14.0)을 적는다. SwiftUI는 이 값에 따라
+# 동작을 바꿔서, 그렇게 만든 앱은 팝오버를 다시 열어도 onAppear가 오지 않았다.
+# → 기록값이 설치된 SDK보다 낮으면 vtool로 sdk 칸만 실제 SDK로 바로잡는다(minos는 그대로 둔다).
+#   실제로 그 SDK로 빌드됐으므로 틀린 기록을 고치는 것이다. #31 제보자가 같은 방법으로 증상이 사라짐을 확인했다.
+#   바로잡은 뒤에도 낮으면 멈춘다. 서명은 아래에서 번들 전체를 다시 하므로 vtool이 깨뜨린 서명은 문제없다.
 EXPECTED_SDK=$(xcrun --show-sdk-version)
+BIN=.build/release/MobiusApp
 # otool 출력을 먼저 변수에 담는다 — awk가 일찍 끝나 파이프가 닫히면 pipefail로 조용히 멈출 수 있다.
-LOAD_COMMANDS=$(otool -l .build/release/MobiusApp)
-BUILT_SDK=$(awk '/LC_BUILD_VERSION/{f=1} f && $1=="sdk" && !done {print $2; done=1}' <<<"$LOAD_COMMANDS")
-if ! [[ "$BUILT_SDK" =~ ^[0-9]+ && "$EXPECTED_SDK" =~ ^[0-9]+ ]] ||
-   [ "${BUILT_SDK%%.*}" -lt "${EXPECTED_SDK%%.*}" ]; then
+read_build_version() {   # $1 = minos | sdk
+  local lc
+  lc=$(otool -l "$BIN")
+  awk -v key="$1" '/LC_BUILD_VERSION/{f=1} f && $1==key && !done {print $2; done=1}' <<<"$lc"
+}
+sdk_is_low() {
+  ! [[ "$BUILT_SDK" =~ ^[0-9]+ && "$EXPECTED_SDK" =~ ^[0-9]+ ]] ||
+    [ "${BUILT_SDK%%.*}" -lt "${EXPECTED_SDK%%.*}" ]
+}
+BUILT_SDK=$(read_build_version sdk)
+if sdk_is_low && [[ "$EXPECTED_SDK" =~ ^[0-9]+ ]]; then
+  MINOS=$(read_build_version minos)
+  if [[ "$MINOS" =~ ^[0-9]+ ]]; then
+    echo "🔧 MobiusApp에 기록된 SDK '${BUILT_SDK:-없음}' → $EXPECTED_SDK 로 바로잡음 (이슈 #31, minos $MINOS 유지)"
+    xcrun vtool -set-build-version macos "$MINOS" "$EXPECTED_SDK" -replace -output "$BIN.sdkfix" "$BIN"
+    mv "$BIN.sdkfix" "$BIN"
+    chmod +x "$BIN"
+    BUILT_SDK=$(read_build_version sdk)
+  fi
+fi
+if sdk_is_low; then
   echo "ERROR: MobiusApp에 기록된 SDK가 '${BUILT_SDK:-없음}'인데 설치된 SDK는 $EXPECTED_SDK 입니다."
   echo "  SwiftUI가 옛 SDK 동작으로 돌아가 팝오버 사용량 조회가 멈출 수 있습니다(이슈 #31)."
-  echo "  확인: otool -l .build/release/MobiusApp | grep -A4 LC_BUILD_VERSION"
+  echo "  확인: otool -l $BIN | grep -A4 LC_BUILD_VERSION"
   exit 1
 fi
 APP=dist/Mobius.app
