@@ -84,8 +84,62 @@ func fmtReset(_ p: AccountProfile) -> String {
     return "  [\(label) — \(mins / 60)시간 \(mins % 60)분 후 리셋]"
 }
 
+/// `list --usage`가 쓸 라이브 스냅샷. **활성 계정이고 라이브 열쇠(이메일+조직)가 이 프로필과 일치할 때만**
+/// 읽는다(AppState.usageQueryBlob과 같은 규칙 — 어긋난 라이브 토큰으로 조회해 다른 계정의 값을 보여주지 않는다).
+/// 토큰이 정말 이 조직 것인지(`.storable`)는 `UsageQuerySource.choose`가 본다(실패 기록 24).
+/// ★ 값싼 열쇠 확인을 먼저 — readLiveSnapshot은 security CLI 서브프로세스다(실패 기록 3b).
+func usableLiveSnapshot(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) -> CredentialsSnapshot? {
+    guard store.file.activeByProvider[.claude] == p.id,
+          let idx = store.file.accounts.firstIndex(where: { $0.id == p.id }),
+          let liveKey = try? io.liveAccountKey(),
+          store.file.firstIndex(provider: io.provider, matching: liveKey) == idx
+    else { return nil }
+    return try? io.readLiveSnapshot()
+}
+
+/// 계정 한 줄 아래에 붙일 사용량 행. 429면 서버가 준 대기 시간을 그대로 밝힌다(재시도하지 않는다).
+/// CLI에서 refresh하지 않는다 - 같은 계정의 동시 refresh를 막는 합류 장치(FallbackAuthChecker.inFlight)가
+/// 앱 프로세스 안에서만 동작한다.
+func usageLines(for p: AccountProfile, store: AccountStore, io: ClaudeConfigIO) async -> [String] {
+    let isActive = store.file.activeByProvider[.claude] == p.id
+    let plan = UsageQueryPlan.make(live: usableLiveSnapshot(for: p, store: store, io: io),
+                                   stored: try? store.secret(for: p.id), now: Date())
+    let blob: Data
+    switch plan {
+    case .fetch(let data):
+        blob = data
+    case .skip(.noCredentials):
+        return ["사용량: 저장된 자격증명 없음"]
+    case .skip(.mixedSnapshot):
+        return ["사용량: 저장 자격증명이 다른 조직 것과 섞여 있어 조회하지 않음"]
+    case .skip(.expiredStoredToken):
+        // 비활성 계정은 앱 팝오버가 refresh해 준다. 활성 계정은 라이브를 못 써서 저장본으로 온 것이고,
+        // 저장본은 앱의 5분 동기화가 라이브에서 다시 채운다.
+        return [isActive ? "사용량: 지금 로그인을 확인하지 못했고 저장 토큰은 만료됨" :
+                           "사용량: 저장 토큰 만료 (앱 팝오버를 열면 갱신됩니다)"]
+    }
+    switch await UsageFetcher.fetchOutcome(keychainBlob: blob) {
+    case .ok(let snap):
+        return snap.summaryLines(now: Date())
+    case .rateLimited(let retryAfter):
+        let wait = retryAfter.map { " — \(UsageRateLimitBackoff.minutesUntilRetry(Date().addingTimeInterval($0), now: Date()))분 후 다시 시도" } ?? ""
+        return ["사용량: 조회 제한 중\(wait)"]
+    case .unauthorized:
+        // claude를 실행해 갱신되는 것은 활성 계정의 토큰뿐이라, 그 안내는 활성 계정에만 붙인다.
+        return [isActive ? "사용량: 토큰 거부됨 (만료됐을 수 있음 — claude를 한 번 실행해 보세요)" : "사용량: 토큰 거부됨"]
+    case .failed:
+        return ["사용량: 조회 실패"]
+    }
+}
+
 struct List: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "계정 목록")
+
+    // 기본은 네트워크 0 — usage 엔드포인트는 429를 주고 같은 계정을 부르는 모든 클라이언트가 제한을
+    // 나눠 쓰므로(CLAUDE.md '사용량 엔드포인트'), 요청이 나가는 것은 사용자가 명시했을 때만이다.
+    @Flag(help: "Claude 계정별 5시간, 주간 사용률과 리셋 시각도 표시 (usage API를 호출한다)")
+    var usage = false
+
     func run() async throws {
         let ctx = try makeContext()
         await reconcileForReadOnlyCommand(ctx)
@@ -103,7 +157,17 @@ struct List: AsyncParsableCommand {
                 let reauth = p.needsReauth ? "  [재로그인 필요]" : ""
                 // 회사 조직(Team/Enterprise) 이름을 함께 적는다 — 같은 이메일의 계정이 여럿일 때 구분 근거.
                 print("  \(active) \(role)  \(p.nickname)  <\(p.emailAddress)>  \(p.subtitle)\(fmtReset(p))\(reauth)")
+                // needsReauth 계정은 건너뛴다 — 토큰이 죽었다고 이미 표시했고, 죽은 토큰으로 부를 이유가 없다.
+                if usage, provider == .claude, !p.needsReauth {
+                    for line in await usageLines(for: p, store: ctx.store, io: ctx.io) {
+                        print("        \(line)")
+                    }
+                }
             }
+        }
+        // Codex·Antigravity만 등록한 사용자에게 --usage가 아무 말 없이 무시되지 않게 한다.
+        if usage, ctx.store.file.accounts(of: .claude).isEmpty {
+            print("사용량 표시는 Claude 계정만 지원합니다.")
         }
     }
 }

@@ -43,6 +43,9 @@ Sources/MobiusCore/       앱·CLI 공유 코어 (전부 의존성 주입 → �
   UsageFetcher.swift       Claude usage 엔드포인트 조회 (게이지용, 팝오버 열 때만; Codex는 로그로 대체)
                            모델 스코프 주간 한도(weekly_scoped)도 파싱 → ScopedUsageLimit
   UsageRateLimitBackoff.swift usage 엔드포인트 429의 계정별 대기 시각 (모든 조회 경로가 먼저 본다)
+  UsageSummary.swift       CLI `list --usage` 표시 문자열 (5시간, 주간 사용률, 리셋 시각) +
+                           조회 자격증명 선택 UsageQuerySource (앱·CLI 공용: 라이브는 .storable만,
+                           섞인 저장본은 건너뜀) + CLI 조회 계획 UsageQueryPlan (만료 저장 토큰도 건너뜀)
   PendingHitTrigger.swift  판정 못 한 창 소진 트리거와 그 갱신 규칙 (hit 신뢰 판정은 도착 순간 한 번)
   SyncEngine.swift         멀티 Mac 동기화 (클라우드 폴더 미러, ★ 아래 '동기화 원칙')
   UpdateChecker.swift      GitHub 릴리스 업데이트 확인 (하루 1회)
@@ -110,6 +113,10 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   `anthropic-beta: oauth-2025-04-20`. 응답: `five_hour.{utilization, resets_at}`,
   `seven_day.{...}` (utilization=백분율, resets_at=ISO8601 마이크로초).
 - 게이지는 **팝오버 열 때만** 조회(캐시 4분). 상시 폴링 없음 → 계정 리스크 최소화.
+  CLI는 `mobius list --usage`일 때만 계정당 1회 조회한다(기본 `list`는 네트워크 0). 앱 대기
+  표를 못 봐 429면 대기 시간만 적고 refresh도 안 한다.
+  라이브는 `.storable`일 때만 쓰고, 저장 스냅샷은 **활성 계정이라도** 섞였거나(실패 기록 24) access
+  토큰이 만료됐으면 보내지 않는다(`UsageQueryPlan`).
   ★ **예외(옵트인, 2026-07-21)**: '한도 차기 전 미리 전환'(advisorySwitchEnabled) 토글과
   **'자동 전환'(Claude)이 둘 다 켜져 있으면**(2026-07-24부터 하위 옵션 종속 —
   advisoryEffectivelyEnabled) **활성 Claude 계정의 5시간 usage를 약 5분마다** 폴링한다
@@ -1007,6 +1014,19 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
     실패(네트워크)를 가를 수 없어 호출자가 가장 나쁜 쪽(계속 재시도)을 택하게 된다. (2) 공유 자원의
     제한은 우리 호출만 줄여서는 안 풀린다 — 같은 계정의 다른 클라이언트가 함께 쓴다. 우리가 할 일은
     서버가 준 대기 시간을 지키고, 사용자에게 값이 멈춘 **이유**를 보여 주는 것이다.
+
+26. **팝오버 열림을 `.onAppear` 하나로만 감지해, SDK 기록값이 바뀐 빌드에서 재조회가 멈춤 (이슈 #31, 외부
+    제보 @chirichidi)** — Swift 6.4의 기본 빌드 시스템으로 만든 실행파일은 `LC_BUILD_VERSION`에 sdk 14.0
+    (배포 최소 버전)이 기록된다. SwiftUI는 이 값에 따라 동작을 바꾸고, 그 빌드에서는 MenuBarExtra(.window)
+    콘텐츠의 `.onAppear`가 **첫 열기에만** 왔다. 그 자리가 `refreshUsageIfStale`의 유일한 호출부라 비활성
+    계정 게이지가 "N분 전 값"에 멈췄다. 제보자가 `vtool`로 sdk 값만 26.0으로 바꿔 재서명하자 고쳐지는 것으로
+    원인을 분리했다. 우리 릴리스(Swift 6.2/SDK 26.0)는 영향 없었다 — Xcode를 올리는 순간 터질 문제였다.
+    → (a) 팝오버 창의 `NSWindow.didBecomeKeyNotification`도 열림 신호로 받는다(`AccountListView.popoverDidOpen`,
+    첫 열기의 onAppear와 겹치면 1초 안에서 합친다). (b) `make-app.sh`가 빌드 뒤 기록된 sdk가 설치된 SDK보다
+    낮으면 실패한다. `--build-system native`는 sdk는 맞지만 `Bundle.module`이 빌드 폴더를 먼저 찾는다는
+    제보가 있어(#27 크래시와 같은 계열일 수 있음, 미확인) 쓰지 않았다.
+    교훈: 화면이 "보일 때" 오는 SwiftUI 콜백은 링크된 SDK에 따라 의미가 바뀐다. 네트워크 조회 같은 부작용의
+    유일한 트리거로 쓰지 말고, 창 수준의 신호를 함께 받아라.
 
 ## QA / 진행 상황
 
