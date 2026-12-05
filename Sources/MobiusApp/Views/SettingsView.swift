@@ -459,7 +459,7 @@ struct SettingsView: View {
     }
 
     /// 카카오페이 송금 링크. QR은 이 URL로 **런타임에 그린다** — v0.3.0에서 번들 이미지
-    /// 리소스(Bundle.module) 로딩이 일부 Mac에서 크래시를 일으켜(원인 미규명, CLAUDE.md),
+    /// 리소스(Bundle.module) 로딩이 다른 Mac에서 크래시를 일으켜(CLAUDE.md 실패 기록 27),
     /// 리소스 로딩 없는 CoreImage 생성으로 교체. 생성 실패는 nil일 뿐 크래시하지 않는다.
     private static let kakaoPayURL = "https://qr.kakaopay.com/2810060110000321220134221f404759"
 

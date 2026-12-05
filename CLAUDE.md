@@ -874,9 +874,33 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState + Views/ + LoginFlow 
     → (a) 팝오버 창의 `NSWindow.didBecomeKeyNotification`도 열림 신호로 받는다(`AccountListView.popoverDidOpen`,
     첫 열기의 onAppear와 겹치면 1초 안에서 합친다). (b) `make-app.sh`가 빌드 뒤 기록된 sdk가 설치된 SDK보다
     낮으면 실패한다. `--build-system native`는 sdk는 맞지만 `Bundle.module`이 빌드 폴더를 먼저 찾는다는
-    제보가 있어(#27 크래시와 같은 계열일 수 있음, 미확인) 쓰지 않았다.
+    제보가 있어 쓰지 않았다(`Bundle.module` 자체는 실패 기록 27로 앱에서 없앴다).
     교훈: 화면이 "보일 때" 오는 SwiftUI 콜백은 링크된 SDK에 따라 의미가 바뀐다. 네트워크 조회 같은 부작용의
     유일한 트리거로 쓰지 말고, 창 수준의 신호를 함께 받아라.
+
+27. **배포본이 영어/일본어 Mac에서 실행하자마자 크래시 — `Bundle.module`이 빌드 Mac의 절대경로에
+    기대고 있었음 (이슈 #27, 외부 제보, "macOS 27에서 크래시"로 보고됨)** — SwiftPM이 만드는
+    `Bundle.module` 접근자는 툴체인마다 찾는 곳이 다르다. v0.5.5 릴리스(Swift 6.2)의 접근자는
+    `<앱>.app/Mobius_MobiusApp.bundle`(번들 **최상위**)과 **빌드한 Mac의 `.build` 절대경로**(바이너리에
+    문자열로 박힘 — `strings`로 확인) 두 곳만 보고, 둘 다 없으면 `fatalError`한다. `make-app.sh`는 번들을
+    `Contents/Resources`에 넣으므로(최상위는 codesign이 거부) 첫 후보는 늘 없고, 두 번째는 개발 Mac에만
+    있다. 게다가 `L10n.bundle()`은 ko면 번들 조회를 건너뛰어 한국어 사용자·개발자는 이 코드를 아예
+    안 밟는다 → 다국어 도입(2026-07-11)부터 en/ja 사용자는 다른 Mac에서 첫 `loc()` 호출에 크래시.
+    OS 버전과 무관하다(제보 제목의 macOS 27은 우연). 7/16 후원 QR 크래시도 같은 원인이다.
+    재현(2026-12-05): v0.5.5 DMG의 앱을 `sandbox-exec`로 빌드 경로 읽기를 막고 `MOBIUS_HOME`을 임시
+    폴더로, `-appLanguage en`으로 실행 + 깨진 accounts.json으로 시작 시 `loc()`를 강제 →
+    `Fatal error: could not load resource bundle: from …/Mobius.app/Mobius_MobiusApp.bundle or
+    /Users/…/.build/…/release/Mobius_MobiusApp.bundle`. ko는 생존. 수정본은 en·ko 모두 생존.
+    (빈 홈에서는 팝오버를 열기 전까지 `loc()`가 안 불려 재현되지 않는다 — 실사용자는 계정이 있어 바로 밟는다.)
+    → `L10n.resourceBundle`이 `Bundle.main.resourceURL`(앱)·`bundleURL`(swift run)에서 직접 찾고, 없으면
+    nil = 한국어 원문 폴백(크래시 대신 미번역). `make-app.sh`는 `Sources`에 `Bundle.module` 사용(주석
+    제외)이 있으면 빌드를 거부한다. Swift 6.4의 접근자(디버그 빌드에서 확인)는 `Bundle.main.resourceURL`을
+    먼저 보지만, 릴리스 툴체인이 바뀔 때마다 이 차이에 운을 맡기지 않으려고 접근자 자체를 쓰지 않는다.
+    교훈: (1) **개발 Mac에서만 존재하는 경로에 기대는 폴백은 테스트를 전부 초록불로 만든다** — 배포
+    바이너리에 `strings`로 로컬 경로가 박혀 있지 않은지 확인하라. (2) 언어·지역 같은 사용자 설정이 분기
+    조건이면 개발자 설정(ko)에선 안 도는 경로가 생긴다 — 13·17·20·21·23과 같은 "사용자 구성이 조건인
+    버그". (3) 원인 미규명 크래시를 "그 기능을 빼서" 덮으면 같은 원인이 다른 호출부에 남는다 — 7/16에
+    `Bundle.module` 자체를 의심했어야 했다.
 
 ## QA / 진행 상황
 
@@ -1064,11 +1088,11 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState + Views/ + LoginFlow 
   교차확인해 **진짜 창 소진만 기록하고 창 여유면 무시**(교차확인은 활성 계정 라이브 토큰 사용).
   프리미엄 유지 전환은 P3가 아니라 **모델 스코프 한도(usage scopedLimits/Fable) 소진**을 신뢰
   신호로 삼는 별도 후속. (앞서 'P3=프리미엄 한도'로 오판해 비핀 전환을 넣었다가 이 정정으로 되돌림.)
-- ★ **Bundle.module 번들 리소스가 다른 Mac의 릴리즈 빌드에서 크래시 보고(2026-07-16, 원인
-  미규명)** — v0.3.0 후원 QR(SwiftPM `.copy` 리소스 + `Bundle.module.url`)이 개발 Mac에선
-  정상이었으나 타 Mac에서 버튼 클릭 시 크래시. Fairy 링크로 교체하며 리소스 로딩 자체를
-  제거해 소멸. 앱에서 Bundle.module 리소스를 다시 쓰려면 **릴리즈 DMG를 다른 Mac에서 검증**
-  필수 (Bundle.module 접근자는 번들을 못 찾으면 fatalError한다).
+- ★ **Bundle.module 번들 리소스가 다른 Mac의 릴리즈 빌드에서 크래시 보고(2026-07-16)** — v0.3.0
+  후원 QR(SwiftPM `.copy` 리소스 + `Bundle.module.url`)이 개발 Mac에선 정상이었으나 타 Mac에서
+  버튼 클릭 시 크래시. 당시 원인 미규명으로 리소스 로딩을 제거해 넘겼다 → **원인은 실패 기록 27**
+  (같은 `Bundle.module`이 L10n에 남아 영어/일본어 사용자 실행 즉시 크래시로 재발). 앱에서
+  `Bundle.module`은 쓰지 않는다(make-app.sh가 거부) — 리소스는 `L10n.resourceBundle`처럼 찾는다.
 - 후속 후보: accounts.json 파일 락, 세션 로그 기반 인증 에러 감지, Codex 재로그인 감지,
   usage `limits[]`의 모델 스코프 주간 한도(weekly_scoped) 게이지 노출.
 - **모델 전용 한도(weekly_scoped/Fable) 처리(이슈 #19 PR에 포함, 2026-08-15)**: 계정 한도와

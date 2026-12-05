@@ -2,6 +2,14 @@
 # MobiusApp 실행파일 → dist/Mobius.app 번들 조립 + ad-hoc 서명
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Bundle.module 금지(이슈 #27): 번들 최상위/빌드 Mac 절대경로만 찾고 없으면 fatalError —
+# 이 스크립트는 번들을 Contents/Resources에 넣으므로 배포본이 다른 Mac에서 크래시한다.
+# 리소스는 L10n.resourceBundle처럼 Bundle.main.resourceURL로 직접 찾을 것.
+if grep -rn "Bundle\.module\b" Sources --include='*.swift' | grep -v '^[^:]*:[0-9]*: *///\?' | grep -q .; then
+  echo "ERROR: Sources에서 Bundle.module 사용 발견 — 배포본 크래시(이슈 #27). L10n.resourceBundle 방식을 쓸 것:"
+  grep -rn "Bundle\.module\b" Sources --include='*.swift' | grep -v '^[^:]*:[0-9]*: *///\?'
+  exit 1
+fi
 swift build -c release
 # 실행파일에 기록된 SDK 버전 확인 (이슈 #31). Swift 6.4의 기본 빌드 시스템은 SDK 27.0으로
 # 빌드해도 sdk 14.0(배포 최소 버전)을 기록한다. SwiftUI는 이 값에 따라 동작을 바꿔서, 그렇게
@@ -25,7 +33,7 @@ mkdir -p "$APP/Contents/MacOS"
 # (SettingsView의 Bundle.main.url(forAuxiliaryExecutable: "mobius")가 이 이름에 의존).
 cp .build/release/MobiusApp "$APP/Contents/MacOS/MobiusApp"
 cp .build/release/mobius "$APP/Contents/MacOS/mobius"
-# 다국어 리소스 번들 (Bundle.module이 Contents/Resources에서 찾는다)
+# 다국어 리소스 번들 (L10n.resourceBundle이 Contents/Resources에서 찾는다)
 mkdir -p "$APP/Contents/Resources"
 cp -R .build/release/Mobius_MobiusApp.bundle "$APP/Contents/Resources/"
 # 앱 아이콘 (설정창을 열 때 독에 표시됨)

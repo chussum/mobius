@@ -35,12 +35,26 @@ enum L10n {
         let lang = resolvedLang()
         if lang == "ko" { return nil }
         if lang == cachedLang, let b = cachedBundle { return b }
-        guard let path = Bundle.module.path(forResource: lang, ofType: "lproj"),
+        guard let path = resourceBundle?.path(forResource: lang, ofType: "lproj"),
               let b = Bundle(path: path) else { return nil } // lproj 없으면 원문 폴백
         cachedLang = lang
         cachedBundle = b
         return b
     }
+
+    /// SwiftPM 리소스 번들을 직접 찾는다 — **`Bundle.module` 사용 금지(이슈 #27).**
+    /// 생성된 `Bundle.module`은 `<앱>.app/Mobius_MobiusApp.bundle`(번들 최상위)과 **빌드한 Mac의
+    /// 절대 경로**만 보고, 둘 다 없으면 `fatalError`한다. make-app.sh는 codesign 때문에 번들을
+    /// `Contents/Resources`에 넣으므로 첫 후보는 늘 없고, 두 번째는 개발 Mac에만 있다 →
+    /// 배포본을 en/ja로 켜면 다른 Mac에서 실행 즉시 크래시. 못 찾으면 nil(한국어 원문 폴백).
+    private static let resourceBundle: Bundle? = {
+        let name = "Mobius_MobiusApp.bundle"
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent(name), // Mobius.app/Contents/Resources
+            Bundle.main.bundleURL.appendingPathComponent(name),     // swift run (.build/<config>/)
+        ]
+        return candidates.lazy.compactMap { $0.flatMap { Bundle(url: $0) } }.first
+    }()
 }
 
 /// 모든 사용자 노출 문자열은 이 함수를 거친다. 키가 곧 한국어 원문.
