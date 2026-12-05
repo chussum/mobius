@@ -1,0 +1,59 @@
+import XCTest
+@testable import MobiusCore
+
+/// `list --usage`의 조회 계획 — 다른 조직 토큰이 섞인 저장본과 만료된 저장 토큰은 요청 없이 건너뛴다.
+final class UsageQueryPlanTests: XCTestCase {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    static let teamAccount = #"{"emailAddress":"p@x.com","organizationType":"claude_team","seatTier":"team_tier_1","organizationUuid":"org-team"}"#
+    static let maxAccount = #"{"emailAddress":"p@x.com","organizationType":"claude_max","seatTier":null,"organizationUuid":"org-max"}"#
+
+    func snap(subscription: String, account: String, expiresAt: Date, access: String = "A") -> CredentialsSnapshot {
+        let oauth: [String: Any] = ["accessToken": access, "refreshToken": "R", "subscriptionType": subscription,
+                                    "expiresAt": Int(expiresAt.timeIntervalSince1970 * 1000)]
+        let blob = try! JSONSerialization.data(withJSONObject: ["claudeAiOauth": oauth])
+        return CredentialsSnapshot(keychainBlob: blob, credentialsFileData: blob, oauthAccountJSON: Data(account.utf8))
+    }
+
+    var future: Date { now.addingTimeInterval(3600) }
+    var past: Date { now.addingTimeInterval(-60) }
+
+    func testUsesStorableLive() {
+        let live = snap(subscription: "max", account: Self.maxAccount, expiresAt: past, access: "LIVE")
+        let stored = snap(subscription: "max", account: Self.maxAccount, expiresAt: future)
+        // 라이브는 claude가 갱신하므로 만료 여부와 관계없이 쓴다.
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: stored, now: now), .fetch(live.keychainBlob))
+    }
+
+    func testMismatchedLiveFallsBackToStored() {
+        let live = snap(subscription: "team", account: Self.maxAccount, expiresAt: future, access: "LIVE")
+        let stored = snap(subscription: "max", account: Self.maxAccount, expiresAt: future)
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: stored, now: now), .fetch(stored.keychainBlob))
+    }
+
+    /// 실패 기록 24의 사고 모양: 개인 Max 프로필 저장본에 Team 토큰. 조회하면 Team 사용량이 Max 이름 아래 찍힌다.
+    func testMixedStoredSnapshotIsSkipped() {
+        let live = snap(subscription: "team", account: Self.maxAccount, expiresAt: future, access: "LIVE")
+        let stored = snap(subscription: "team", account: Self.maxAccount, expiresAt: future)
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: stored, now: now), .skip(.mixedSnapshot))
+        XCTAssertEqual(UsageQueryPlan.make(live: nil, stored: stored, now: now), .skip(.mixedSnapshot))
+    }
+
+    /// 활성 계정이 라이브를 못 써서 저장본으로 내려와도 만료 토큰은 보내지 않는다.
+    func testExpiredStoredTokenIsSkippedEvenWhenLiveWasRejected() {
+        let live = snap(subscription: "team", account: Self.maxAccount, expiresAt: future, access: "LIVE")
+        let stored = snap(subscription: "max", account: Self.maxAccount, expiresAt: past)
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: stored, now: now), .skip(.expiredStoredToken))
+        XCTAssertEqual(UsageQueryPlan.make(live: nil, stored: stored, now: now), .skip(.expiredStoredToken))
+    }
+
+    func testValidStoredTokenIsFetched() {
+        let stored = snap(subscription: "team", account: Self.teamAccount, expiresAt: future)
+        XCTAssertEqual(UsageQueryPlan.make(live: nil, stored: stored, now: now), .fetch(stored.keychainBlob))
+    }
+
+    func testNoCredentials() {
+        let live = snap(subscription: "team", account: Self.maxAccount, expiresAt: future)
+        XCTAssertEqual(UsageQueryPlan.make(live: live, stored: nil, now: now), .skip(.noCredentials))
+        XCTAssertEqual(UsageQueryPlan.make(live: nil, stored: nil, now: now), .skip(.noCredentials))
+    }
+}

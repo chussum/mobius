@@ -33,3 +33,41 @@ extension UsageSnapshot {
         return "\(days > 0 ? "\(days)일 " : "")\(remaining) 후 (\(f.string(from: date)))"
     }
 }
+
+/// CLI `list --usage`가 한 계정을 조회할지, 어떤 토큰으로 할지. 앱 프로세스 밖이라 refresh도 대기 표도 없으므로
+/// 보내 봐야 소용없는 요청(만료 토큰, 다른 조직 토큰)은 보내지 않고 이유만 적는다.
+public enum UsageQueryPlan: Equatable, Sendable {
+    case fetch(Data)
+    case skip(UsageQuerySkip)
+}
+
+public enum UsageQuerySkip: Equatable, Sendable {
+    /// 쓸 수 있는 라이브도 저장 스냅샷도 없다.
+    case noCredentials
+    /// 저장 스냅샷의 토큰과 신원이 서로 다른 조직 종류를 가리킨다(실패 기록 24). 조회하면 다른 조직의
+    /// 사용량이 이 계정 이름 아래 찍힌다. 활성 계정은 `FallbackAuthChecker`가 검사하지 않아 needsReauth로
+    /// 걸러지지 않으므로 여기서 막아야 한다.
+    case mixedSnapshot
+    /// 저장 access 토큰이 이미 만료됐다. 보내면 401만 받고 같은 계정의 조회 제한도 깎는다(실패 기록 25).
+    case expiredStoredToken
+}
+
+extension UsageQueryPlan {
+    /// - Parameters:
+    ///   - live: 활성 계정이고 라이브 열쇠(이메일+조직)가 이 프로필과 맞을 때만 호출자가 넘기는 라이브 스냅샷.
+    ///     넘겨도 `liveSnapshotVerdict == .storable`이 아니면 쓰지 않는다.
+    ///   - stored: 이 프로필의 저장 스냅샷.
+    /// 라이브는 claude가 직접 갱신하므로 만료를 보지 않는다(만료면 401로 드러나고 활성 계정 안내가 붙는다).
+    /// 저장 스냅샷은 활성 여부와 관계없이 섞임과 만료를 먼저 본다 — 활성 계정도 라이브를 못 쓰면 이 경로로 온다.
+    public static func make(live: CredentialsSnapshot?, stored: CredentialsSnapshot?, now: Date) -> UsageQueryPlan {
+        if let live, ClaudeConfigIO.liveSnapshotVerdict(live) == .storable {
+            return .fetch(live.keychainBlob)
+        }
+        guard let stored else { return .skip(.noCredentials) }
+        if ClaudeConfigIO.liveSnapshotVerdict(stored) == .organizationMismatch { return .skip(.mixedSnapshot) }
+        if let exp = UsageFetcher.expiresAt(from: stored.keychainBlob), exp <= now {
+            return .skip(.expiredStoredToken)
+        }
+        return .fetch(stored.keychainBlob)
+    }
+}
