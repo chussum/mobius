@@ -148,11 +148,7 @@ struct AccountCardView: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(isActive ? AnyShapeStyle(.thickMaterial) : AnyShapeStyle(.ultraThinMaterial))
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .stroke(isActive ? accent.opacity(0.5) : .clear, lineWidth: 1)))
+        .accountCardBackground(isActive: isActive, accent: accent)
         .contentShape(Rectangle())
     }
 

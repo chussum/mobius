@@ -28,7 +28,8 @@ struct PillPicker<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        // Tahoe의 투명한 창 위에서는 트랙이 묻혀 조금 진하게.
+        .background(Capsule().fill(Color.primary.opacity(ModernStyle.isGlassOS ? 0.08 : 0.06)))
     }
 
     private func segment(_ opt: Option) -> some View {

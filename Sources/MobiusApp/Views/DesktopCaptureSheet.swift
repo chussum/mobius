@@ -37,9 +37,9 @@ struct DesktopCaptureSheet: View {
             }
             .padding(16)
             .background(
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: ModernStyle.sheetRadius, style: .continuous)
                     .fill(.regularMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: 14)
+                    .overlay(RoundedRectangle(cornerRadius: ModernStyle.sheetRadius, style: .continuous)
                         .stroke(accent.opacity(0.35), lineWidth: 1)))
             .padding(10)
             .transition(.opacity.combined(with: .scale(scale: 0.96)))
