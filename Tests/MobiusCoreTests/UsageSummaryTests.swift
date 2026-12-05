@@ -30,9 +30,27 @@ final class UsageSummaryTests: XCTestCase {
         XCTAssertEqual(UsageSnapshot.summaryRow("5시간", 100, nil, now: now, timeZone: utc), "5시간 100%  리셋 -")
     }
 
-    func testPastResetAndMissingPercent() {
+    /// API가 정각 직전(…:59.8)으로 준 리셋은 정각으로 보인다 - 실행마다 "08:00"과 "07:59"를 오가지 않게.
+    func testResetJustBeforeTheHourRoundsToTheHour() {
+        // now = 22:13:20 UTC, 리셋 23:59:59.8 → 절대 시각은 00:00(다음 날), 남은 시간 1시간 46분 39.8초 → 47분.
+        let reset = now.addingTimeInterval(Double(1 * 3600 + 46 * 60 + 39) + 0.8)
+        XCTAssertEqual(UsageSnapshot.resetText(reset, now: now, timeZone: utc), "1시간 47분 후 (11/15 00:00)")
+    }
+
+    func testPastReset() {
         XCTAssertEqual(UsageSnapshot.resetText(now.addingTimeInterval(-1), now: now, timeZone: utc), "-")
-        XCTAssertEqual(UsageSnapshot.summaryRow("5시간", nil, nil, now: now, timeZone: utc),
-                       "5시간 ?  리셋 -")
+    }
+
+    /// 값이 없는 창은 줄째 숨긴다(앱 카드와 같음). 실측: 활성 계정의 five_hour가 비어서 왔다.
+    func testMissingWindowIsHidden() {
+        let snap = UsageSnapshot(fiveHourPercent: nil, fiveHourResetsAt: nil,
+                                 sevenDayPercent: 68, sevenDayResetsAt: nil, fetchedAt: now)
+        XCTAssertEqual(snap.summaryLines(now: now, timeZone: utc), ["주간 68%  리셋 -"])
+    }
+
+    func testBothWindowsMissingSaysSo() {
+        let snap = UsageSnapshot(fiveHourPercent: nil, fiveHourResetsAt: nil,
+                                 sevenDayPercent: nil, sevenDayResetsAt: nil, fetchedAt: now)
+        XCTAssertEqual(snap.summaryLines(now: now, timeZone: utc), ["사용량: 표시할 5시간, 주간 값 없음"])
     }
 }
