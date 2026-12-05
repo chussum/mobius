@@ -78,13 +78,26 @@ public final class AccountStore: @unchecked Sendable {
     /// 계정 목록이 비어 버린다(실패 기록 13). 손상 복구(`recoverFromCorruptFileLocked`)는 이 값이 true 일 때만 한다.
     private var memoryTrusted: Bool
 
-    /// 손상된 accounts.json 을 메모리 사본으로 덮어 복구했는가 — 앱이 사용자에게 한 번 알리고 내린다.
-    public var recoveredFromCorruptFile: Bool { stateLock.withLock { _recoveredFromCorruptFile } }
-    private var _recoveredFromCorruptFile = false
+    /// 손상된 accounts.json 을 메모리 사본으로 덮어 복구했으면, 그때 덮은 원본을 남긴 파일(복구마다 따로 만든다).
+    /// 앱·CLI 가 사용자에게 한 번 알리고 내린다.
+    public var corruptRecoveryBackup: URL? { stateLock.withLock { _corruptRecoveryBackup } }
+    public var recoveredFromCorruptFile: Bool { corruptRecoveryBackup != nil }
+    private var _corruptRecoveryBackup: URL?
+    /// 이 프로세스에서 복구한 횟수. 상한을 넘으면 복구하지 않고 저장을 막는다 — 형식이 다른 두 버전(예: 구버전 앱과
+    /// 새 버전 앱)이 동시에 떠 있으면 서로의 파일을 "깨졌다"며 끝없이 덮어쓰기 때문이다.
+    private var corruptRecoveries = 0
+    static let maxCorruptRecoveriesPerProcess = 3
 
     /// 앱이 복구 알림을 보낸 뒤 내린다.
     public func acknowledgeCorruptRecovery() {
-        stateLock.withLock { _recoveredFromCorruptFile = false }
+        stateLock.withLock { _corruptRecoveryBackup = nil }
+    }
+
+    /// `stateLock` 을 쥔 채 부른다. 읽기 실패를 기록한다. 권한·I/O 오류였다면 그 뒤로는 메모리 사본을 손상 복구에
+    /// 쓰지 않는다 — 막혀 있는 동안 다른 프로세스의 변경을 못 따라가 사본이 낡기 때문이다(다시 읽기에 성공하면 다시 믿는다).
+    private func recordLoadFailureLocked(_ error: Error) {
+        _loadFailure = error
+        if !(error is DecodingError) { memoryTrusted = false }
     }
 
     static let secretAccount = "snapshot"
@@ -248,7 +261,7 @@ public final class AccountStore: @unchecked Sendable {
             (loaded, restored) = try Self.load(env: env, memory: _file)
         } catch {
             if recoverFromCorruptFileLocked(error) { return }
-            stateLock.withLock { _loadFailure = error }
+            stateLock.withLock { recordLoadFailureLocked(error) }
             throw error
         }
         stateLock.withLock {
@@ -276,7 +289,7 @@ public final class AccountStore: @unchecked Sendable {
             // 사이에 끼지 않는다(리뷰 5회차 Codex P1-2). 읽기 자체는 잠금 밖이라 정상 경로는 저장을 기다리지 않는다.
             let recovered: Bool = lock.withLock {
                 if recoverFromCorruptFileLocked(error) { return true }
-                stateLock.withLock { _loadFailure = error }
+                stateLock.withLock { recordLoadFailureLocked(error) }
                 return false
             }
             return recovered ? file : nil
@@ -347,24 +360,47 @@ public final class AccountStore: @unchecked Sendable {
     /// - 메모리 사본이 디스크에서 읽은 목록이 아닐 때(시작 실패 폴백의 빈 목록): 덮으면 계정이 사라진다(실패 기록 13).
     /// - 백업이 지금 파일과 같은 내용으로 남아 있지 않을 때(디스크 가득 참 등): 원본이 유일한 사본이다.
     private func recoverFromCorruptFileLocked(_ error: Error) -> Bool {
-        guard error is DecodingError, stateLock.withLock({ memoryTrusted }) else { return false }
+        guard error is DecodingError,
+              stateLock.withLock({ memoryTrusted && corruptRecoveries < Self.maxCorruptRecoveriesPerProcess })
+        else { return false }
         // 잠금 안에서 한 번 더 읽는다 — 그사이 다른 프로세스가 파일을 고쳤거나 바꿨으면 덮지 않는다.
         guard let current = try? Data(contentsOf: env.accountsFile),
               (try? JSONDecoder().decode(AccountsFile.self, from: current)) == nil,
               (try? Data(contentsOf: Self.corruptBackupURL(env: env))) == current
         else { return false }
+        // 덮기 전에 이번 원본을 **따로** 남긴다. `accounts.corrupt.json` 은 다음 손상 때 덮이므로, 그것만 믿으면
+        // 복구가 두 번 일어날 때 첫 원본이 사라진다(셀프리뷰). 남기지 못하면 덮지 않는다.
+        let kept = Self.recoveredBackupURL(env: env, at: Date())
+        do {
+            try current.write(to: kept, options: .atomic)   // 이름에 UUID 가 있어 겹치지 않는다
+        } catch {
+            NSLog("Mobius: 손상된 accounts.json 원본 보관 실패 — 복구하지 않는다: \(error)")
+            return false
+        }
         do {
             try write(_file)
         } catch {
             NSLog("Mobius: 손상된 accounts.json 복구 쓰기 실패: \(error)")
             return false
         }
-        NSLog("Mobius: 손상된 accounts.json 을 메모리 사본으로 복구했다(원본: accounts.corrupt.json): \(error)")
+        NSLog("Mobius: 손상된 accounts.json 을 메모리 사본으로 복구했다(원본: \(kept.path)): \(error)")
         stateLock.withLock {
             _loadFailure = nil
-            _recoveredFromCorruptFile = true
+            _corruptRecoveryBackup = kept
+            corruptRecoveries += 1
         }
         return true
+    }
+
+    /// 복구 때 덮은 원본을 보관하는 파일 — `accounts.corrupt-<UTC 시각>-<짧은 UUID>.json`.
+    static func recoveredBackupURL(env: MobiusEnvironment, at date: Date) -> URL {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let suffix = UUID().uuidString.prefix(8)
+        return env.accountsFile.deletingLastPathComponent()
+            .appendingPathComponent("accounts.corrupt-\(f.string(from: date))-\(suffix).json")
     }
 
     // MARK: 저장
@@ -419,7 +455,7 @@ public final class AccountStore: @unchecked Sendable {
                 if recoverFromCorruptFileLocked(error) {
                     (loaded, restored) = (nil, false)
                 } else {
-                    stateLock.withLock { _loadFailure = error }
+                    stateLock.withLock { recordLoadFailureLocked(error) }
                     throw error
                 }
             }

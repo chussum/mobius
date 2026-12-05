@@ -23,6 +23,19 @@ func reconcileForReadOnlyCommand(_ ctx: (env: MobiusEnvironment, store: AccountS
     printPoolFailures(await ctx.switcher.reconcileForDisplay())
 }
 
+/// 이 CLI 실행 중에 손상된 accounts.json 을 메모리 사본으로 복구했으면 종료 때 한 줄 알린다(앱은 다음에 파일을
+/// 정상으로 읽으므로 알림을 띄우지 않는다). `atexit` 는 캡처 없는 클로저만 받아 전역에 둔다.
+nonisolated(unsafe) var storeForRecoveryWarning: AccountStore?
+
+func warnOnCorruptRecoveryAtExit(_ store: AccountStore) {
+    storeForRecoveryWarning = store
+    atexit {
+        guard let kept = storeForRecoveryWarning?.corruptRecoveryBackup else { return }
+        FileHandle.standardError.write(Data(
+            "⚠️ accounts.json 이 손상됐거나 더 새 버전의 형식이라, 시작할 때 읽은 계정 목록으로 다시 저장했습니다. 원본: \(kept.path)\n".utf8))
+    }
+}
+
 /// 대사에 실패한 풀은 오류 한 줄로 보이고 나머지 풀은 그대로 출력한다(설계 4.6).
 func printPoolFailures(_ failed: [Provider: any Error]) {
     for (provider, error) in failed.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
@@ -45,6 +58,7 @@ func makeContext(healProviders: Bool = false) throws -> (
     let env = MobiusEnvironment.live()
     let kc = SystemKeychain()
     let store = try AccountStore(env: env, keychain: kc)
+    warnOnCorruptRecoveryAtExit(store)
     let io = ClaudeConfigIO(env: env, keychain: kc)
     let codexIO = CodexConfigIO(env: env)
     // ★ agy 어댑터를 등록하지 않으면 CLI 는 Antigravity 계정을 전환·대사하지 못한다(설계 4.8).

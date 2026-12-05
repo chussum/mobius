@@ -290,6 +290,9 @@ final class AntigravityStoreCompatTests: XCTestCase {
             XCTAssertNil(app.loadFailure, path)
             XCTAssertTrue(app.recoveredFromCorruptFile, path)
             XCTAssertEqual(try Data(contentsOf: backupURL), garbage, "원본은 백업에 남는다: \(path)")
+            let kept = try XCTUnwrap(app.corruptRecoveryBackup)
+            XCTAssertEqual(try Data(contentsOf: kept), garbage, "복구마다 따로 보관한다: \(path)")
+            try FileManager.default.removeItem(at: kept)
             let disk = try AccountStore(env: env, keychain: kc)
             XCTAssertEqual(Set(disk.file.accounts.map(\.id)), Set(p.map(\.id)), "메모리 사본으로 복구: \(path)")
             if path == "commit" { XCTAssertEqual(disk.file.autoSwitchByProvider[.claude], false) }
@@ -298,6 +301,48 @@ final class AntigravityStoreCompatTests: XCTestCase {
             try FileManager.default.removeItem(at: env.accountsFile)
             try? FileManager.default.removeItem(at: backupURL)
         }
+    }
+
+    /// 셀프리뷰: 복구가 두 번 일어나도 첫 원본이 남는다(`accounts.corrupt.json` 은 다음 손상 때 덮인다).
+    /// 한 프로세스의 복구 횟수에는 상한이 있다 — 형식이 다른 두 버전이 서로를 끝없이 덮지 않게.
+    func testEachRecoveryKeepsItsOwnOriginalAndRecoveriesAreCapped() throws {
+        let (app, _) = try populated()
+        var kept: [URL] = []
+        for i in 0..<AccountStore.maxCorruptRecoveriesPerProcess {
+            try Data("{not json \(i)".utf8).write(to: env.accountsFile)
+            try app.reloadFromDisk()
+            kept.append(try XCTUnwrap(app.corruptRecoveryBackup))
+            app.acknowledgeCorruptRecovery()
+        }
+        XCTAssertEqual(Set(kept).count, kept.count)
+        for (i, url) in kept.enumerated() {
+            XCTAssertEqual(try Data(contentsOf: url), Data("{not json \(i)".utf8), "원본 \(i) 이 남아 있다")
+        }
+        let last = Data("{not json again".utf8)
+        try last.write(to: env.accountsFile)
+        XCTAssertThrowsError(try app.reloadFromDisk(), "상한을 넘으면 복구하지 않는다")
+        XCTAssertNotNil(app.loadFailure)
+        XCTAssertEqual(try Data(contentsOf: env.accountsFile), last)
+    }
+
+    /// 권한·I/O 오류는 복구하지 않는다. 그 뒤로는 메모리 사본이 낡았을 수 있어, 파일이 다시 읽히되 깨져 있어도
+    /// 덮지 않는다 — 다시 읽기에 성공한 뒤에야 복구가 다시 켜진다(셀프리뷰).
+    func testIOErrorDoesNotRecoverAndDistrustsMemoryUntilNextGoodRead() throws {
+        let (app, _) = try populated()
+        let good = try Data(contentsOf: env.accountsFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: env.accountsFile.path)
+        XCTAssertThrowsError(try app.reloadFromDisk())
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: env.accountsFile.path)
+        XCTAssertFalse(app.recoveredFromCorruptFile)
+        let garbage = Data("{not json".utf8)
+        try garbage.write(to: env.accountsFile)
+        XCTAssertThrowsError(try app.reloadFromDisk(), "막혀 있던 동안의 사본으로 덮지 않는다")
+        XCTAssertEqual(try Data(contentsOf: env.accountsFile), garbage)
+        try good.write(to: env.accountsFile)
+        try app.reloadFromDisk()
+        try garbage.write(to: env.accountsFile)
+        XCTAssertNoThrow(try app.reloadFromDisk(), "다시 읽은 뒤에는 복구한다")
+        XCTAssertTrue(app.recoveredFromCorruptFile)
     }
 
     /// 시작 때부터 깨져 있으면 메모리에 계정 목록이 없다 — 빈 목록으로 덮지 않고 지금처럼 저장을 막는다(실패 기록 13).

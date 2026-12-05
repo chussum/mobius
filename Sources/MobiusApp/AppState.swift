@@ -1101,12 +1101,12 @@ final class AppState: ObservableObject {
     /// accounts.json 읽기 실패(파일은 있다)로 저장이 막혀 있으면 15초마다 다시 읽어 보고, 처음 한 번
     /// 사용자에게 알린다. 다시 읽기에 성공하면 true(리뷰 2회차 Codex P1-1).
     func storeLoadIsHealthy(now: Date) -> Bool {
-        if store.recoveredFromCorruptFile {
+        if let kept = store.corruptRecoveryBackup {
             // 내용이 깨진 파일은 저장을 멈추지 않고 메모리 사본으로 복구한다 — Claude 자동 전환이 멈추지 않게.
             store.acknowledgeCorruptRecovery()
             notify(title: loc("계정 목록 파일을 복구했어요"),
                    body: loc("accounts.json 이 손상됐거나 더 새 버전의 형식이라, 앱이 기억하던 계정 목록으로 다시 저장했어요. 원본은 %@ 에 백업했어요.",
-                             AccountStore.corruptBackupURL(env: env).path))
+                             kept.path))
         }
         guard store.loadFailure != nil else { storeLoadFailureNotified = false; return true }
         if now.timeIntervalSince(lastStoreReloadAttempt) >= Self.reconcileInterval {
