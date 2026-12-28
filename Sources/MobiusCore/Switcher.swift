@@ -10,8 +10,8 @@ public enum SwitcherError: Error, Equatable {
     /// 설치할 스냅샷 바이트의 이메일이 대상 프로필과 다르다 — 다른 계정의 값을 라이브에 쓰지
     /// 않는다(설계 4.1).
     case secretIdentityMismatch
-    /// 자동 전환의 기대 상태(활성 세대·라이브 지문·디스크 리비전·설정·출발 기록)가 라이브 쓰기
-    /// 직전에 달라졌다 — 전환을 취소했다(설계 4.7 「비동기 경합」).
+    /// 자동 전환의 기대 상태(활성 세대·라이브 지문·디스크 리비전·설정·출발 기록)나, Antigravity 수동
+    /// 전환이 되저장한 라이브 값이 라이브 쓰기 직전에 달라졌다 — 전환을 취소했다(설계 4.7 「비동기 경합」).
     case expectationChanged
     /// 라이브 쓰기는 성공했지만 계정 목록 저장이 실패했다. 키체인은 그대로 두고 메모리 활성은
     /// 이전 값이다 — 다음 reconcile 이 라이브를 따라 맞춘다(설계 4.5).
@@ -173,10 +173,13 @@ public final class Switcher: @unchecked Sendable {
     ///   활성 프로필의 최신 계보를 잃지 않게.
     @discardableResult
     public func resaveLiveIntoMatchingProfile(provider: Provider) throws -> UUID? {
-        guard let io = ios[provider],
-              let live = try io.readLiveSecretData(),
-              let key = try identityKey(of: live, io: io)
-        else { return nil }
+        guard let io = ios[provider], let live = try io.readLiveSecretData() else { return nil }
+        return try resave(live: live, provider: provider, io: io)
+    }
+
+    @discardableResult
+    private func resave(live: Data, provider: Provider, io: any ProviderConfigIO) throws -> UUID? {
+        guard let key = try identityKey(of: live, io: io) else { return nil }
         if io.canStoreLiveSecret(live) {
             guard let profile = store.file.firstAccount(provider: provider, matching: key) else { return nil }
             try saveLiveSecret(live, for: profile.id)
@@ -352,7 +355,11 @@ public final class Switcher: @unchecked Sendable {
 
             guard io.rollsBackFailedSwitch else {
                 // Antigravity: 되저장 → 기대 상태 재확인 → 쓰기. **되돌리지 않는다**(설계 4.5).
-                try resaveLiveIntoMatchingProfile(provider: profile.provider)
+                // 되저장한 바이트의 지문을 쓰기 직전 값과 대조한다. 되저장 뒤에 끝난 agy 로그인(같은 항목이든, 표시 파일이
+                // 생겨 다른 항목으로 옮겨 갔든)은 아직 어디에도 저장되지 않았으므로 덮지 않는다.
+                let resaved = try Self.cancellingOnLiveChange { try io.readLiveSecretData() }
+                let liveOwner = try resaved.flatMap { try resave(live: $0, provider: profile.provider, io: io) }
+                guard let guarded = io as? GuardedLiveWriting else { throw SwitcherError.expectationChanged }
                 if let expectation {
                     // 기대 상태 + 대상이 디스크에 아직 같은 신원으로 등록돼 있는가. 되저장 뒤 한 번, 어댑터의
                     // 마지막 읽기 **뒤** 실제 쓰기 바로 앞에서 한 번 더 본다(리뷰 2회차 Codex P1-3).
@@ -367,17 +374,21 @@ public final class Switcher: @unchecked Sendable {
                         }
                     }
                     guard stillValid() else { throw SwitcherError.expectationChanged }
-                    guard let guarded = io as? GuardedLiveWriting else {
-                        throw SwitcherError.expectationChanged
-                    }
-                    do {
+                    try Self.cancellingOnLiveChange {
                         try guarded.writeLiveSecretData(target, ifLiveFingerprint: expectedLiveFingerprint,
                                                         stillValid: stillValid)
-                    } catch AntigravityConfigError.liveChangedBeforeWrite {
-                        throw SwitcherError.expectationChanged
                     }
+                } else if liveOwner == id {
+                    // 이미 그 계정이면 쓰지 않는다 — `target` 은 되저장 전에 읽은 옛 값이다. 그사이 다른 계정으로
+                    // 로그인했으면 성공으로 알리지 않도록 한 번 더 읽어 확인한다.
+                    let now = try Self.cancellingOnLiveChange { try io.readLiveSecretData() }
+                    guard now == resaved else { throw SwitcherError.expectationChanged }
                 } else {
-                    try io.writeLiveSecretData(target)
+                    try Self.cancellingOnLiveChange {
+                        try guarded.writeLiveSecretData(target,
+                                                        ifLiveFingerprint: resaved.map(AntigravitySecret.fingerprint),
+                                                        stillValid: { true })
+                    }
                 }
                 // 자기 쓰기로 바뀐 지문을 먼저 알려, 다음 대사가 이걸 "외부 변경"으로 다시 세지 않게.
                 if let fp = io as? LiveFingerprintReporting {
@@ -406,6 +417,14 @@ public final class Switcher: @unchecked Sendable {
                 throw error
             }
             try store.setActive(id)
+        }
+    }
+
+    /// 전환하는 사이 agy 로그인이 바뀐 것을 전환 취소(`expectationChanged`)로 바꾼다.
+    private static func cancellingOnLiveChange<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch let error as AntigravityConfigError
+            where error == .liveChangedBeforeWrite || error == .slotChangedDuringRead {
+            throw SwitcherError.expectationChanged
         }
     }
 
@@ -499,7 +518,8 @@ public final class Switcher: @unchecked Sendable {
         }
         // **저장하는 바이트의 신원**과 다시 대조한다(설계 4.1, 병합 리뷰 Codex P1-2).
         guard secret(live, io: io, belongsTo: key) else { return nil }
-        guard let identity = try io.liveIdentity(), identity.key == key else { return nil }
+        guard let identity = try io.liveIdentity(), identity.key == key, isFromCurrentSlot(live, io: io)
+        else { return nil }
         forgetDeferredLive(provider)
         let nickname = store.file.suggestedNickname(provider: provider, for: identity)
         let profile = try store.upsertProfile(nickname: nickname, provider: provider,
@@ -601,7 +621,7 @@ public final class Switcher: @unchecked Sendable {
             return nil
         }
         // **저장하는 바이트의 신원**과 다시 대조한다(설계 4.1, 병합 리뷰 Codex P1-2).
-        guard secret(live, io: io, belongsTo: key) else { return nil }
+        guard secret(live, io: io, belongsTo: key), isFromCurrentSlot(live, io: io) else { return nil }
         forgetDeferredLive(provider)
         try saveLiveSecret(live, for: profile.id)
         guard !activeUnchanged else { return nil }
@@ -612,6 +632,11 @@ public final class Switcher: @unchecked Sendable {
         // 플래그를 내려 onTick의 primary 자동 복귀를 막는다 (앱·CLI 공통 경로).
         try store.setAutoSwitchedFromPrimary(false, provider: provider)
         return changed ? (profile.id, previous) : nil
+    }
+
+    /// 안정 읽기와 마지막 신원 확인이 서로 다른 항목을 봤을 수 있다 — 이메일이 같으면 신원 대조로는 드러나지 않는다.
+    private func isFromCurrentSlot(_ live: Data, io: any ProviderConfigIO) -> Bool {
+        (io as? GuardedLiveWriting)?.matchesCurrentSlot(live) ?? true
     }
 
     private func isDeferredLive(_ provider: Provider, fingerprint: Data) -> Bool {

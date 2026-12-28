@@ -299,7 +299,7 @@ final class AppState: ObservableObject {
         self.store = store
         self.io = ClaudeConfigIO(env: env, keychain: kc)
         self.codexIO = CodexConfigIO(env: env)
-        self.agyIO = AntigravityConfigIO()
+        self.agyIO = AntigravityConfigIO(unifiedMarker: env.antigravityUnifiedMarker)
         self.switcher = Switcher(env: env, keychain: kc, store: store, io: io,
                                  extraIOs: [codexIO, agyIO])
         self.watcher = SessionLogWatcher(env: env)

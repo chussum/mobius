@@ -62,7 +62,7 @@ func makeContext(healProviders: Bool = false) throws -> (
     let io = ClaudeConfigIO(env: env, keychain: kc)
     let codexIO = CodexConfigIO(env: env)
     // ★ agy 어댑터를 등록하지 않으면 CLI 는 Antigravity 계정을 전환·대사하지 못한다(설계 4.8).
-    let agyIO = AntigravityConfigIO()
+    let agyIO = AntigravityConfigIO(unifiedMarker: env.antigravityUnifiedMarker)
     let switcher = Switcher(env: env, keychain: kc, store: store, io: io,
                             extraIOs: [codexIO, agyIO])
     if healProviders {
@@ -226,6 +226,11 @@ struct Switch: ParsableCommand {
             // 실패 기록 24 — 설치하면 이 카드와 다른 조직으로 로그인된다
             throw ValidationError("'\(target.nickname)'에 다른 조직의 로그인이 저장돼 있어 전환하지 않았습니다. "
                 + "`claude`에서 /login 으로 이 조직에 로그인한 뒤 `mobius capture \(target.nickname)` 하세요.")
+        } catch AntigravityConfigError.loginKindMismatch {
+            throw ValidationError("'\(target.nickname)' 계정은 지금 agy 가 쓰는 로그인 방식과 다르게 저장돼 있어 전환하지 않았습니다. "
+                + "`agy` 에서 그 계정으로 다시 로그인하세요.")
+        } catch SwitcherError.expectationChanged {
+            throw ValidationError("전환하는 사이 로그인이 바뀌어 전환하지 않았습니다. 다시 시도하세요.")
         }
         // 사용자의 의지로 전환 — 앱 onTick의 primary 자동 복귀 대상이 아니다
         try ctx.store.setAutoSwitchedFromPrimary(false, provider: target.provider)

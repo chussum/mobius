@@ -383,6 +383,7 @@ public final class AntigravityTokenSource: @unchecked Sendable {
 
     public func accessToken(for cred: AntigravityCredential, now: Date = Date()) async -> AntigravityTokenResult {
         if cred.expiry > now.addingTimeInterval(Self.expiryMargin) { return .token(cred.accessToken) }
+        if cred.awaitsAgyRefresh(now: now) { return .unavailable }
         let key = AntigravitySecret.fingerprint(Data(cred.refreshToken.utf8))
         if let (tok, exp) = lock.withLock({ cache[key] }), exp > now.addingTimeInterval(Self.expiryMargin) {
             return .token(tok)

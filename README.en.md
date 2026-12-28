@@ -225,6 +225,9 @@ Usage gauges are fetched only when the popover opens (4-minute cache) — never 
   before the app restarted (you can always switch manually). Antigravity gauges show two lines
   (Gemini / Claude model groups); the value needed to refresh them is read from the installed agy
   (agy itself is never launched).
+- **Sign-ins from agy 1.5.30 or later**: accounts can be registered and switched, but usage gauges don't
+  show yet, and auto-switch stays idle because the limits are unknown. Accounts saved before you updated
+  agy need one more sign-in in agy before you can switch to them.
 - **Downgrading and coming back**: versions since v0.3.0 can read an account list that contains
   Antigravity accounts, and Claude/Codex accounts stay intact. If an older version saves the list,
   Antigravity accounts drop out of it, but the new version restores them from the saved

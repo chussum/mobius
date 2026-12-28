@@ -35,6 +35,7 @@
 | 항목 | 실측 결과 | 확인 방법 |
 |---|---|---|
 | 자격증명 위치 | 로그인 키체인 generic password, 서비스 `gemini`, 계정 `antigravity` | 속성만 조회(SecItemCopyMatching, 값 미요청). 로그인 시각과 생성 시각 일치 |
+| 자격증명 위치 (agy 1.5.30+) | 계정 `antigravity-unified`, 표시 파일 `~/.gemini/antigravity-unified-session` | 실측 agy 1.6.4(2026-12-28). 이 문서의 갱신·형식 비교·게이지 설명은 옛 로그인 기준이다 — 통합 로그인의 규칙과 한계는 CLAUDE.md 'Antigravity' |
 | 저장 방식 | zalando/go-keyring. macOS 에서 `/usr/bin/security` 를 실행해 읽고 쓴다 | 바이너리 심볼 `keyring.fallbackServiceProvider`, 저장 값 접두사 |
 | 값 형식 | `go-keyring-base64:` + base64(JSON) | `security find-generic-password -w` 로 읽음. 승인창 없음 |
 | JSON 구조 | `{"token":{"access_token","token_type","refresh_token","expiry"(RFC3339),"expires_in"},"auth_method":"consumer","id_token_email":"…"}` | 값은 가리고 키와 타입만 출력 |

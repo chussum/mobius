@@ -445,7 +445,7 @@ final class AntigravitySwitcherTests: XCTestCase {
         let script = FileManager.default.temporaryDirectory.appendingPathComponent("hang-\(UUID().uuidString).sh")
         try "#!/bin/sh\nsleep 30\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let hanging = AntigravityConfigIO(keychain: CLIKeychain(
+        let hanging = AntigravityConfigIO(unifiedMarker: fake.marker, keychain: CLIKeychain(
             runner: ProcessSecurityRunner(executable: script), timeout: 0.5,
             attributeReader: { _, _ in .found(modified: Date()) }))
         let sw = Switcher(env: env, keychain: kc, store: store, io: ClaudeConfigIO(env: env, keychain: kc),

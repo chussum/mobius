@@ -136,7 +136,7 @@ final class AntigravityKeychainTests: XCTestCase {
         let kc = CLIKeychain(runner: fake, attributeReader: { s, a in
             locked ? .unavailable : fake.attributeReader(s, a)
         })
-        let io = AntigravityConfigIO(keychain: kc, clock: { fake.now })
+        let io = AntigravityConfigIO(unifiedMarker: fake.marker, keychain: kc, clock: { fake.now })
         XCTAssertEqual(try io.liveEmail(), "one@gmail.com")
         locked = true
         XCTAssertEqual(try io.liveEmail(), "one@gmail.com")
