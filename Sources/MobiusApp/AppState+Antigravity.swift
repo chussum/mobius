@@ -212,7 +212,8 @@ extension AppState {
             defer { agyUsageTask = nil }
             var updated = false
             for p in inactive {
-                guard let report = await agyFetchReport(for: p.id, now: now) else { continue }
+                // 앞 계정의 조회가 오래 걸릴 수 있으므로 만료는 계정마다 지금 시각으로 본다.
+                guard let report = await agyFetchReport(for: p.id, now: Date()).report else { continue }
                 agyMemory.observeInactive(p.id, report: report,
                                           generation: store.activeGeneration(of: .antigravity))
                 updated = true
@@ -226,19 +227,25 @@ extension AppState {
     /// - Parameter retryCooldown: 직전 시도가 실패했으면 10분 동안 다시 조회하지 않는다(팝오버·후보).
     ///   5분 폴은 자기 간격과 서킷 브레이커로 조절하므로 끈다 — 켜 두면 쿨다운으로 건너뛴 폴까지
     ///   실패로 세어 브레이커가 실제 실패 두 번 만에 열린다.
-    func agyFetchReport(for id: UUID, now: Date, retryCooldown: Bool = true) async -> AntigravityQuotaReport? {
+    /// - Parameter asCandidate: 자동 전환 후보로 확인하는가. 로그인 종류가 agy 가 지금 읽는 항목과 다른 저장본(agy
+    ///   업데이트 전에 저장한 계정)은 라이브에 쓸 수 없으므로 조회하지 않고 실패로 돌려준다(다음 후보를 본다).
+    func agyFetchReport(for id: UUID, now: Date, retryCooldown: Bool = true,
+                        asCandidate: Bool = false) async -> AgyFetchOutcome {
         // 저장값(파일 읽기, 키체인 아님)을 먼저 읽는다 — 백오프가 그 값에 대한 것인지 봐야 한다.
-        guard let data = try? store.secretData(for: id) else { return nil }
+        guard let data = try? store.secretData(for: id) else { return .failed }
+        if asCandidate, !agyIO.matchesCurrentSlot(data) { return .failed }
         if let dead = agyDeadUntil[id] {
-            if dead.blocks(now: now, currentSecret: data) { return nil }
+            if dead.blocks(now: now, currentSecret: data) { return .failed }
             agyDeadUntil[id] = nil   // 기한이 지났거나 재로그인으로 저장값이 바뀌었다
             agyLastFetchAttempt[id] = nil
         }
+        // 만료된 통합 로그인은 agy 가 갱신할 때까지 조회할 수 없다. 요청을 보내지 않으므로 새 쿨다운도 걸지 않는다.
+        if AntigravitySecret.parse(data)?.awaitsAgyRefresh(now: now) == true { return .awaitingAgyRefresh }
         if retryCooldown, let last = agyLastFetchAttempt[id],
            now.timeIntervalSince(last) < Self.usageRefreshRetryCooldown,
-           (usage[id]?.fetchedAt ?? .distantPast) < last { return nil }   // 직전 시도가 실패 — 쿨다운
+           (usage[id]?.fetchedAt ?? .distantPast) < last { return .failed }   // 직전 시도가 실패 — 쿨다운
         agyLastFetchAttempt[id] = now
-        guard let cred = AntigravitySecret.parse(data) else { return nil }
+        guard let cred = AntigravitySecret.parse(data) else { return .failed }
         let tokens = agyTokens
         let tokenResult = await Task.detached { await tokens.accessToken(for: cred, now: now) }.value
         let token: String
@@ -249,9 +256,9 @@ extension AppState {
             agyDeadUntil[id] = AntigravitySecret.DeadMark(until: now.addingTimeInterval(Self.agyDeadBackoff),
                                                           secret: data)
             clearUsage(for: id)
-            return nil
+            return .failed
         case .unavailable, .transient:
-            return nil
+            return .failed
         }
         // 설치 정보의 첫 초기화는 로그인 셸을 돌리므로 메인 액터에서 하지 않는다(리뷰 1회차 Codex P1-6).
         let userAgent = await Task.detached { AntigravityInstallInfo.userAgent }.value
@@ -266,10 +273,20 @@ extension AppState {
             }
             setUsage(report.usageSnapshot(), for: id)
             agyLastFetchAttempt[id] = nil
-            return report
+            return .report(report)
         } catch {
-            return nil
+            return .failed
         }
+    }
+
+    enum AgyFetchOutcome {
+        case report(AntigravityQuotaReport)
+        /// 만료된 통합 로그인 — 조회를 보내지 않았다. 폴 실패로 세지 않는다: 세면 agy 를 쉬는 동안 서킷 브레이커가
+        /// 열려, agy 가 토큰을 갱신한 뒤에도 폴이 멈춰 있다.
+        case awaitingAgyRefresh
+        case failed
+
+        var report: AntigravityQuotaReport? { if case .report(let r) = self { r } else { nil } }
     }
 
     // MARK: 활성 계정 관측과 판정 (설계 4.7)
@@ -289,8 +306,9 @@ extension AppState {
         let now = Date()
         guard let active = store.file.active(of: .antigravity) else { return }
         let expectation = await agyBeginWork(departure: active)
-        guard let report = await agyFetchReport(for: active.id, now: now, retryCooldown: !fromPoll) else {
-            if fromPoll { agyConsecutivePollFailures += 1 }
+        let outcome = await agyFetchReport(for: active.id, now: now, retryCooldown: !fromPoll)
+        guard let report = outcome.report else {
+            if fromPoll, case .failed = outcome { agyConsecutivePollFailures += 1 }
             return
         }
         if fromPoll { agyConsecutivePollFailures = 0 }
@@ -355,7 +373,7 @@ extension AppState {
             let now = Date()
             guard agyMemory.canProbe(candidate, now: now) else { break }
             agyMemory.noteProbe(candidate, now: now)
-            let report = await agyFetchReport(for: candidate, now: now)
+            let report = await agyFetchReport(for: candidate, now: now, asCandidate: true).report
             if let report {
                 agyMemory.observeInactive(candidate, report: report, generation: expectation.generation)
                 saveUsageCache()
@@ -443,7 +461,7 @@ extension AppState {
         // 이 확인도 조회 전에 기대 상태를 잡는다.
         if let active = store.file.active(of: .antigravity), active.id == candidate {
             let next = await agyBeginWork(departure: active)
-            if let report = await agyFetchReport(for: candidate, now: Date()) {
+            if let report = await agyFetchReport(for: candidate, now: Date()).report {
                 let trigger = agyMemory.observeActive(candidate, report: report, generation: gen)
                 saveUsageCache()
                 if !trigger.isEmpty, let next, next.generation == gen,
@@ -464,6 +482,10 @@ extension AppState {
             return loc("agy 키체인이 응답하지 않아 전환하지 못했어요.")
         case CLIKeychainError.timedOut, AntigravityConfigError.liveStateUnknown:
             return loc("agy 키체인이 응답하지 않아 전환 결과를 확인하는 중이에요.")
+        case SwitcherError.expectationChanged:
+            return loc("전환하는 사이 agy 로그인이 바뀌어 전환하지 않았어요. 다시 시도해 주세요.")
+        case AntigravityConfigError.loginKindMismatch:
+            return loc("%@ 계정은 지금 agy 가 쓰는 로그인 방식과 다르게 저장돼 있어 전환하지 않았어요. agy 에서 그 계정으로 다시 로그인해 주세요.", name)
         case AntigravityConfigError.liveFormatChanged:
             return loc("agy 키체인 값의 형식이 달라 전환을 멈췄어요. agy 를 업데이트했다면 Mobius 업데이트가 필요할 수 있어요.")
         default:
