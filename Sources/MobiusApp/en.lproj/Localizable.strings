@@ -245,6 +245,8 @@
 "agy 는 %@(으)로 바뀌었지만 계정 목록 저장에 실패했어요." = "agy switched to %@, but saving the account list failed.";
 "agy 키체인이 응답하지 않아 전환 결과를 확인하는 중이에요." = "The agy keychain didn't respond; checking whether the switch happened.";
 "agy 키체인이 응답하지 않아 전환하지 못했어요." = "The agy keychain didn't respond, so the switch didn't happen.";
+"전환하는 사이 agy 로그인이 바뀌어 전환하지 않았어요. 다시 시도해 주세요." = "The agy sign-in changed during the switch, so nothing was switched. Please try again.";
+"%@ 계정은 지금 agy 가 쓰는 로그인 방식과 다르게 저장돼 있어 전환하지 않았어요. agy 에서 그 계정으로 다시 로그인해 주세요." = "%@ was saved with a different sign-in type than agy uses now, so it wasn't switched. Sign in to that account again in agy.";
 "agy 키체인 값의 형식이 달라 전환을 멈췄어요. agy 를 업데이트했다면 Mobius 업데이트가 필요할 수 있어요." = "The agy keychain value has a different format, so the switch was stopped. If you updated agy, Mobius may need an update.";
 "쓰던 모델의 한도가 차면, 같은 모델에 여유가 확인된 다음 계정으로 옮깁니다. 켜면 agy 를 쓰는 동안 5분마다 사용량을 조회해요. 실행 중인 agy 세션은 다시 시작해야 새 계정이 적용돼요." = "When the model you use runs out, moves to the next account confirmed to have quota for that model. While on, usage is checked every 5 minutes while you use agy. Restart running agy sessions to use the new account.";
 "Antigravity는 터미널로 추가해요" = "Add Antigravity from the terminal";
