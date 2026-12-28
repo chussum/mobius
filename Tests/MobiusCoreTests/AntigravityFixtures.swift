@@ -19,6 +19,15 @@ final class FakeSecurity: SecurityCLIRunning, @unchecked Sendable {
     /// 쓰기를 실패로 돌려주되 항목은 바꾼다(시간 초과 뒤 실제로는 쓰인 경우).
     var writeAppliesEvenWhenFailing = false
 
+    /// 통합 로그인 표시 파일(임시 폴더, 처음에는 없다 — 옛 항목). 실제 ~/.gemini 는 보지 않는다.
+    let marker = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mobius-agy-marker-\(UUID().uuidString)")
+    func setMarker(_ present: Bool) {
+        if present { FileManager.default.createFile(atPath: marker.path, contents: Data()) }
+        else { try? FileManager.default.removeItem(at: marker) }
+    }
+    deinit { try? FileManager.default.removeItem(at: marker) }
+
     private func key(_ s: String, _ a: String) -> String { s + "\u{0}" + a }
 
     func set(_ data: Data?, service: String = AntigravitySecret.keychainService,
@@ -95,7 +104,7 @@ final class FakeSecurity: SecurityCLIRunning, @unchecked Sendable {
 
     func makeIO(timeout: TimeInterval = 5) -> AntigravityConfigIO {
         let kc = CLIKeychain(runner: self, timeout: timeout, attributeReader: attributeReader)
-        return AntigravityConfigIO(keychain: kc, clock: { [unowned self] in self.now })
+        return AntigravityConfigIO(unifiedMarker: marker, keychain: kc, clock: { [unowned self] in self.now })
     }
 }
 
@@ -161,6 +170,14 @@ enum AgyFixtures {
     static func secret(_ email: String, refresh: String = "rt", access: String = "at",
                        expiry: String = "2026-11-19T23:11:25.245645+09:00") -> Data {
         AntigravitySecret.make(email: email, accessToken: access, refreshToken: refresh, expiry: expiry)
+    }
+
+    /// agy 1.5.30+ 통합 로그인 값(실측 최상위 키: auth_method, id_token_email, token, unified).
+    static func unified(_ email: String, refresh: String = "rt", access: String = "at",
+                        expiry: String = "2026-11-19T23:11:25.245645+09:00",
+                        extra: [String: Any] = [:]) -> Data {
+        AntigravitySecret.make(email: email, accessToken: access, refreshToken: refresh, expiry: expiry,
+                               extra: extra.merging(["unified": true]) { _, new in new })
     }
 
     static func tempEnv() -> MobiusEnvironment {
