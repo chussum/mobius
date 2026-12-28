@@ -156,6 +156,8 @@ public protocol LiveFingerprintReporting {
 public protocol GuardedLiveWriting {
     func writeLiveSecretData(_ data: Data, ifLiveFingerprint expected: Data?,
                              stillValid: () -> Bool) throws
+    /// 이 값이 CLI 가 **지금** 읽는 항목의 것인가(Antigravity 옛·통합 로그인). 저장 직전에 본다.
+    func matchesCurrentSlot(_ data: Data) -> Bool
 }
 
 /// 변화 감지 중에 새로 읽은 라이브 값을 넘겨주는 어댑터(설계 4.2 「활성 계정 스냅샷 갱신」).
