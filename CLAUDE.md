@@ -259,6 +259,26 @@ Sources/MobiusApp/        SwiftUI 메뉴바 앱 + AppState(+Antigravity) + Views
   `/usr/bin/security` 로 읽고 쓴다). 값 = `go-keyring-base64:` + base64(JSON `{token{access_token,token_type,
   refresh_token,expiry(RFC3339, 소수부 6자리 실측),expires_in},auth_method:"consumer",id_token_email}`).
   **신원은 값 안에만 있다** — 이메일 평문 파일 없음. secret data = 키체인 값 바이트 그대로.
+- ★ **agy 1.5.30+ 는 통합 로그인 항목을 쓴다**: 서비스는 같고 계정이 `antigravity-unified`, 값에 `"unified": true` 가 붙는다.
+  - **실측**(agy 1.6.4, 2026-12-28, 계정 1개): 통합 항목과 표시 파일 `~/.gemini/antigravity-unified-session`(0바이트)이 있고 옛
+    항목은 없다. 최상위 키는 `token`·`auth_method`·`unified`·`id_token_email`, 토큰 만료는 항목 mdat 의 약 1시간 뒤다.
+    `writer_id`·`user_tier`·`tier_display_name`·`id_token_hd` 는 바이너리의 omitempty 필드로만 봤다(값에 든 것은 못 봤다).
+  - **보고만 있고 확인하지 않은 것**(yetone/magpie#10326, errhythm/ccswap#106): 1.5.30 부터 바뀌었다, 표시 파일이 있으면 통합
+    항목만·없으면 옛 항목만 읽는다, 통합 refresh 토큰은 옛 client 로 갱신되지 않는다(`unauthorized_client`).
+  - 구현: 항목은 `AntigravitySlot.current` 가 표시 파일로 고른다("없음"은 ENOENT·ENOTDIR 뿐, 그 밖의 오류는 throw). 다른 쪽이
+    남아 있어도 낡은 값일 수 있어 대신 읽지 않는다. 표시 파일은 언제든 바뀔 수 있으므로 **매번 다시 고르고, 메모리 상태는
+    항목에 묶는다**: 신원 캐시, 읽기 실패 대기, "모름"(실패한 쓰기는 쓴 항목을 읽어 확인한다).
+  - **로그인 종류와 항목이 다르면 쓰지 않는다**(`loginKindMismatch`, 자동 전환은 그 후보를 건너뛴다): 업데이트 전에 저장한 옛
+    프로필 등은 agy 에서 다시 로그인해야 한다. 표시 파일은 만들거나 지우지 않는다.
+  - **통합 토큰은 Mobius 가 갱신하지 않는다**(`awaitsAgyRefresh`). 만료되면 요청 없이 게이지만 멈추고(폴 실패로 세지 않는다),
+    agy 가 키체인에 새 토큰을 쓰면 대사가 흡수한다. 만료된 **비활성** 통합 계정은 자동 전환 후보로도 "확인 불가"다.
+- ★ **통합 로그인의 사용량은 아직 읽지 못한다**(실측 2026-12-28, 계정 1개): 유효한 통합 토큰으로 `fetchAvailableModels` 를
+  부르면 200 이지만 모든 모델이 `remainingFraction: 1` 이고 `resetTime` 이 없다 → 게이지 줄이 비고 자동 전환도 판정하지
+  않는다(잘못 전환하지는 않는다). `GET aicode.googleapis.com/v1alpha:fetchQuotaStatus` 도 200 이지만 비슷한 때 `agy usage --json`
+  은 주간 94%, 이 응답은 100% 로 **값이 다르다** — 그대로 연결하지 말 것. agy 바이너리에는
+  `businessaicode.googleapis.com/…/{parent=projects/*/locations/*}:fetchQuotaStatus` 도 있다(호출해 보지 않음).
+- **수동 전환도 되저장한 바이트의 지문이 쓰기 직전 값과 같을 때만 쓴다**(`expectationChanged`) — 되저장 뒤에 끝난 agy 로그인은
+  아직 어디에도 저장되지 않았다. 이미 라이브인 계정을 고르면 쓰지 않는다(먼저 읽어 둔 저장본이 옛 값일 수 있다). 마지막 읽기와 쓰기 사이의 짧은 틈은 `security` CLI 로 닫을 수 없다.
 - **형태 검증은 실측 형태만**(`AntigravitySecret.parse`) — 저장·조회·설치가 같은 함수. 신원은 **바이트에서만**
   꺼낸다(`ProviderConfigIO.email(fromSecret:)`, Codex 도 같다). 따로 읽은 이메일과 짝짓지 않는다(실패 기록 1·2).
   계정 열쇠(`AccountKey`, 실패 기록 23)와의 관계: 되저장의 열쇠는 `Switcher.identityKey` 가 정한다 — 신원이 바이트 안에
